@@ -244,7 +244,7 @@ class Transcriber(QObject):
                 required = {"align"}
                 required.update(name for name, option in (("clear", "cleanup"), ("who", "speakers"), ("gist", "organize")) if meeting_options.get(option))
                 if not required.issubset(set(check.get("capabilities", []))):
-                    raise RuntimeError("Meeting runtime is missing required models. Run uv run python scripts/setup_meeting_models.py again.")
+                    raise RuntimeError("Meeting runtime is missing Python model components. Update or reinstall Neyra, then retry.")
                 if meeting_options.get("cleanup"):
                     self.partial.emit("Cleaning meeting audio with Clear...")
                     self.meeting_models.request({"operation": "enhance", "path": str(audio_path), "output_path": str(clean_path)}, self.partial.emit)
@@ -314,10 +314,12 @@ class Transcriber(QObject):
         self._voz_ready = False
         engine, self._voz_engine = self._voz_engine, None
         if engine:
-            engine.usage.close()
+            engine.close()
 
     def close(self):
         self._closed = True
         self._voz_closed.set()
         self.meeting_models.close()
         self._discard_voz()
+        from .model_usage import close as close_model_usage
+        close_model_usage()

@@ -40,7 +40,7 @@ excludes raw note bodies, selected text, screenshots, and executable paths. Inte
 | Result reuse | `response_cache.py` | Bounded, account-scoped, short-lived in-memory reuse of completed read-only assistant results |
 | Analytics | `analytics.py` | Local per-account token counters and saved-note statistics; no note text in token storage |
 | Data preferences | `preferences_ui.py`, `data_transfer.py` | Shortcut editing, note export, portable backup validation, and atomic file writes |
-| Meeting notes | `system_audio.py`, `meeting.py`, `runtime/meeting-models/` | Loopback capture, native helper protocol, timestamps, and optional meeting models |
+| Meeting notes | `system_audio.py`, `meeting.py`, `meeting_runtime.py`, `align_runtime.py`, `who_runtime.py`, `clear_runtime.py`, `gist_runtime.py` | Loopback capture, cancellable Python model process, timestamps, speaker turns, cleanup, and topic tags |
 | Distribution | `scripts/`, `.github/workflows/`, `packaging/aur/` | Native builds, package validation, release publication, and AUR recipe generation |
 | Website | `website/` | Static GitHub Pages site; no desktop runtime dependencies |
 
@@ -85,6 +85,9 @@ All Python files in this table live under `neyra/` unless another path is shown.
   acknowledgment must match the original deadline before changing a reminder.
 - Temporary speaker muting runs outside the GUI thread, restores the original
   output state on stop, failure, and shutdown, and excludes meeting loopback capture.
+- Meeting inference runs in a cancellable Python subprocess over a bounded
+  JSON-lines protocol. ONNX and LiteRT model work stays off the GUI thread;
+  model-load usage events return to the app process for persistent reporting.
 - Close streams and subprocesses during failure and shutdown. Preserve the
   distinction between dictation, reminder commands, and assistant commands.
 

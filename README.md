@@ -223,15 +223,17 @@ Tagged releases also attach `neyra-bin-VERSION-aur.tar.gz`, a submission archive
 
 Global shortcuts work through `pynput` on Windows and X11. They are **not** generally supported by pynput on native Wayland. For Wayland, use the tray menu or set up compositor-specific bindings / a desktop portal integration in a later iteration. Tray visibility also depends on the desktop environment.
 
-## Set up meeting models
+## Meeting models
 
-Build the native meeting helper with the setup script:
+Meeting processing runs in Python with ONNX Runtime and LiteRT; no Swift
+toolchain or helper build is needed. Run `uv sync` as usual. Align, Who, Clear,
+and Gist download their pinned model files from Hugging Face on first use and
+cache them locally. Processing remains on this computer.
 
-```powershell
-uv run python scripts/setup_meeting_models.py
-```
-
-The helper uses the Desert Ant Swift SDK for Windows support. See [meeting runtime setup](runtime/meeting-models/README.md) for the Swift toolchain, C++ tools, and build options. The executable and its runtime libraries belong in `assets/meeting-models`. Set `NEYRA_MEETING_MODELS` to an absolute executable path to use another location.
+Model licensing contacts Desert Ant Labs with an install identifier, model and
+SDK versions, platform, and Neyra app identifier. It does not send meeting
+audio or transcripts. See [third-party notices](THIRD_PARTY_NOTICES.md) for the
+license and attribution.
 
 Under **Notes → Meetings**:
 
@@ -248,7 +250,10 @@ Model weights download on first use and are cached by the SDK. The native SDK al
 
 A failed processing attempt keeps the mixed recording in memory for **Retry processing**. You can disable an optional model before retrying, or choose **Discard recording**. Closing Neyra discards that unsaved recording. Successful processing removes temporary audio files; existing saved notes cannot be reprocessed without their audio.
 
-The build script includes `assets/meeting-models` when present and excludes development toolchain installers. Voz now uses Python ONNX Runtime and needs no Node.js installation. Verify the native helper and packaged application on the target machine before distributing.
+The build bundles the Python runtime and inference libraries. Meeting model
+weights download on first use; Swift and Node.js are not build or runtime
+requirements. Verify the packaged application on the target machine before
+distributing.
 
 ## Text insertion
 

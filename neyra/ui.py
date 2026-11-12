@@ -451,6 +451,10 @@ class NotetakerPanel(QWidget):
         timing_note.setObjectName("muted")
         timing_note.setWordWrap(True)
         overview_box.addWidget(timing_note)
+        model_credit = QLabel('<a href="https://desertant.com">Meeting models powered by Desert Ant Labs</a>')
+        model_credit.setOpenExternalLinks(True)
+        model_credit.setObjectName("muted")
+        overview_box.addWidget(model_credit)
         root.addWidget(overview)
 
         tabs = QHBoxLayout()

@@ -296,6 +296,8 @@ class VozEngine:
         if type(self.lanes) is not int or not 1 <= self.lanes <= 64:
             raise ValueError('Expected a native Voz decoder batch of 1–64 lanes.')
         self._lock = threading.Lock()
+        from .model_usage import model_loaded
+        model_loaded('voz', 'v0.5.0')
 
     def _load_sessions(self, ort, root, options, provider, device, decoder=None):
         sessions = {}

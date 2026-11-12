@@ -56,6 +56,9 @@ def main():
         "--include-package-data=piper",
         # Nuitka's ONNX plugin includes native libraries; package data duplicates versioned .so files.
         "--include-package=onnxruntime",
+        "--include-package=ai_edge_litert",
+        # Hugging Face Hub imports filelock backends by name during first-use downloads.
+        "--include-package=filelock",
         # Rewrites the Voz decoder for dynamic lanes at first use.
         "--include-package=onnx",
         "--include-data-dir=packaging/licenses=licenses",
@@ -70,7 +73,7 @@ def main():
     if sys.platform != "darwin":
         command.append(f"--output-filename={name}")
     # Toolchain installers under assets/tools are development files, not app data.
-    for folder in ("model", "engine", "meeting-models"):
+    for folder in ("model", "engine"):
         if (ASSETS / folder).is_dir():
             option = "--include-data-dir" if folder == "model" else "--include-raw-dir"
             command.append(f"{option}={ASSETS / folder}=assets/{folder}")
