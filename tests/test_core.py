@@ -5,6 +5,7 @@ import queue
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -17,13 +18,77 @@ from neyra.audio import Microphone
 from neyra.hotkeys import Hotkeys
 from neyra.main import Assistant, HistoryDashboard, load_records
 from neyra.stt import Transcriber
+from neyra.system_audio import SystemAudioRecorder
 from neyra.text_tools import apply_style, expand_snippets
+from neyra.ui import TranscriptFeed
 from pynput import keyboard
 
 APP = QApplication.instance() or QApplication([])
 SETTINGS_DIR = tempfile.TemporaryDirectory(prefix="neyra-tests-")
 QSettings.setDefaultFormat(QSettings.Format.IniFormat)
 QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, SETTINGS_DIR.name)
+
+
+class VozMemoryTests(unittest.TestCase):
+    def voz_worker(self, provider):
+        worker = Transcriber()
+        self.addCleanup(worker.close)
+        patcher = patch("neyra.voz.VozEngine")
+        self.engine_class = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.engine_class.side_effect = lambda status, closed: Mock(
+            provider=provider, close=closed.set, transcribe=Mock(return_value={"text": "Hi."}))
+        return worker
+
+    def settle(self, condition):
+        deadline = time.monotonic() + 3
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(condition())
+
+    def test_voz_unloads_when_whistle_is_selected_and_loads_again(self):
+        worker = self.voz_worker("WebGpuExecutionProvider")
+        worker._start_voz()
+        worker.release_voz()
+        self.settle(lambda: worker._voz_engine is None)
+        self.assertFalse(worker._voz_closed.is_set())
+        worker.prepare_voz()
+        self.settle(lambda: worker._voz_engine is not None)
+
+    def test_release_during_a_recording_waits_for_its_transcript(self):
+        worker = self.voz_worker("WebGpuExecutionProvider")
+        chunks = queue.Queue(); chunks.put(np.ones(160, dtype=np.float32))
+        worker._start_voz()
+        worker.run(chunks, model="voz")
+        worker.release_voz()
+        time.sleep(0.05)
+        self.assertIsNotNone(worker._voz_engine)
+        chunks.put(None)
+        self.settle(lambda: worker._voz_engine is None)
+
+    def test_whistle_result_does_not_wait_for_a_voz_load(self):
+        worker = self.voz_worker("WebGpuExecutionProvider")
+        worker._start_voz()
+        worker._wait_for_whistle = Mock()
+        worker._run_whistle = Mock(return_value="hello")
+        with worker._voz_start_lock:
+            worker.run(queue.Queue(), model="whistle")
+            worker.thread.join(2)
+            self.assertFalse(worker.thread.is_alive())
+
+    def test_only_a_cpu_voz_unloads_when_idle(self):
+        with patch("neyra.stt.VOZ_IDLE_SECONDS", 0.05):
+            worker = self.voz_worker(None)
+            worker.prepare_voz()
+            self.settle(lambda: worker._voz_idle_unloaded)
+            chunks = queue.Queue(); chunks.put(np.ones(160, dtype=np.float32)); chunks.put(None)
+            self.assertEqual(worker._run_voz(chunks), "Hi.")
+            self.assertEqual(self.engine_class.call_count, 2)
+            gpu = self.voz_worker("WebGpuExecutionProvider")
+            gpu.prepare_voz()
+            self.settle(lambda: gpu._voz_engine is not None)
+            time.sleep(0.15)
+            self.assertIsNotNone(gpu._voz_engine)
 
 
 class RegressionTests(unittest.TestCase):
@@ -263,6 +328,25 @@ class RegressionTests(unittest.TestCase):
                 self.assertEqual(worker._run_voz(chunks), "Hello café.")
             engine.assert_called_once()
         self.assertTrue(worker._voz_ready)
+
+    def test_meeting_audio_is_released_after_stop(self):
+        recorder = SystemAudioRecorder()
+        recorder.chunks = [np.ones(4, dtype=np.float32)]
+        self.assertEqual(len(recorder.stop()), 4)
+        self.assertEqual(recorder.chunks, [])
+
+    def test_feed_builds_one_page_but_searches_every_note(self):
+        feed = TranscriptFeed()
+        self.addCleanup(feed.close)
+        rows = lambda: len(feed.widget().findChildren(QFrame, "transcriptRow"))
+        feed.refresh([{"text": f"note {i}", "time": f"2026-01-01T{i // 60:02}:{i % 60:02}:00"} for i in range(120)])
+        self.assertEqual(rows(), 50)
+        feed.show_more()
+        self.assertEqual(rows(), 100)
+        feed.refresh(query="note 0")  # the oldest note
+        self.assertEqual(rows(), 1)
+        feed.refresh(query="")
+        self.assertEqual(rows(), 50)
 
     def test_voz_failure_discards_process_and_allows_retry(self):
         worker = Transcriber()

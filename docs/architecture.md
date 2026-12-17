@@ -30,6 +30,7 @@ excludes raw note bodies, selected text, screenshots, and executable paths. Inte
 
 | Area | Files | Responsibility |
 | --- | --- | --- |
+| LAN companion | `companion.py`, `companion_ui.py`, `companion_jobs.py` | Opt-in pinned TLS/DNS-SD transport, per-phone credentials, and Qt-thread request dispatch |
 | App lifecycle | `main.py`, `ui.py` | Recording modes, dashboard, overlay, tray, and shutdown |
 | Speech | `speech.py`, `reply_stream.py`, `audio.py`, `stt.py`, `bundled.py`, `voz.py` | Microphone capture, speech workers, bundled models, and the Python/ONNX Voz engine |
 | Desktop integration | `hotkeys.py`, `shortcuts.py`, `desktop.py`, `speaker_mute.py`, `startup.py` | Validated shortcut preferences and global key events, clipboard/paste, and supported login startup entries |
@@ -40,7 +41,7 @@ excludes raw note bodies, selected text, screenshots, and executable paths. Inte
 | Result reuse | `response_cache.py` | Bounded, account-scoped, short-lived in-memory reuse of completed read-only assistant results |
 | Analytics | `analytics.py` | Local per-account token counters and saved-note statistics; no note text in token storage |
 | Data preferences | `preferences_ui.py`, `data_transfer.py` | Shortcut editing, note export, portable backup validation, and atomic file writes |
-| Meeting notes | `system_audio.py`, `meeting.py`, `runtime/meeting-models/` | Loopback capture, native helper protocol, timestamps, and optional meeting models |
+| Meeting notes | `system_audio.py`, `meeting.py`, `meeting_runtime.py`, `align_runtime.py`, `who_runtime.py`, `clear_runtime.py`, `gist_runtime.py` | Loopback capture, cancellable Python model process, timestamps, speaker turns, cleanup, and topic tags |
 | Distribution | `scripts/`, `.github/workflows/`, `packaging/aur/` | Native builds, package validation, release publication, and AUR recipe generation |
 | Website | `website/` | Static GitHub Pages site; no desktop runtime dependencies |
 
@@ -85,6 +86,9 @@ All Python files in this table live under `neyra/` unless another path is shown.
   acknowledgment must match the original deadline before changing a reminder.
 - Temporary speaker muting runs outside the GUI thread, restores the original
   output state on stop, failure, and shutdown, and excludes meeting loopback capture.
+- Meeting inference runs in a cancellable Python subprocess over a bounded
+  JSON-lines protocol. ONNX and LiteRT model work stays off the GUI thread;
+  model-load usage events return to the app process for persistent reporting.
 - Close streams and subprocesses during failure and shutdown. Preserve the
   distinction between dictation, reminder commands, and assistant commands.
 
@@ -96,3 +100,19 @@ Provider, local tool routing, theme, and Voz migration details are documented in
 provider configuration; `themes.py` owns the dark palette. External provider replies
 never dispatch tools. Node is not a runtime or build dependency; it is a
 development-only tool for the website JavaScript check.
+
+The optional Android companion is an opt-in LAN service. HTTP workers never read
+or mutate QSettings or UI state; a bounded queue is drained on the Qt thread.
+Remote commands use a local allowlist and cannot request screen/clipboard context.
+See [Android companion](android-companion.md) for setup and current limits.
+
+Companion audio and conversation requests use cancellable, bounded asynchronous
+jobs. Remote inference reuses the desktop-owned engine and guards recording state; provider replies remain
+text and cannot dispatch tools. Notes use stable hashed request metadata and a
+bounded receipt journal for reconnect retries. ReminderStore owns fixed-interval
+recurrence and series cancellation; phone notifications never create successors.
+
+Shared STT results route explicitly to the phone job until the worker finishes,
+including after cancellation/revocation. They never enter desktop paste/history
+completion handlers. The desktop alone closes the engine, avoiding duplicate
+loaded models and preserving native runtime ownership.

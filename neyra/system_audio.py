@@ -2,7 +2,6 @@
 import threading
 
 import numpy as np
-import soundcard as sc
 
 
 class SystemAudioRecorder:
@@ -14,6 +13,7 @@ class SystemAudioRecorder:
         self.thread = None
 
     def start(self):
+        import soundcard as sc  # only meetings need it
         speaker = sc.default_speaker()
         if speaker is None:
             raise RuntimeError("No default speaker is available for meeting capture")
@@ -43,4 +43,5 @@ class SystemAudioRecorder:
                 raise RuntimeError("System audio capture did not stop cleanly")
         if self.error:
             raise RuntimeError(f"System audio capture failed: {self.error}") from self.error
-        return np.concatenate(self.chunks) if self.chunks else np.empty(0, dtype=np.float32)
+        chunks, self.chunks = self.chunks, []
+        return np.concatenate(chunks) if chunks else np.empty(0, dtype=np.float32)

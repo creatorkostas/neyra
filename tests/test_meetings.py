@@ -50,6 +50,17 @@ class MeetingTests(unittest.TestCase):
         self.assertIsNone(assistant.engine._whistle_thread)
         self.assertIsNone(assistant.engine._voz_prepare_thread)
 
+    def test_settings_show_version_and_request_manual_update_check(self):
+        from neyra.version import __version__
+        with patch("neyra.hotkeys.Hotkeys.start"), patch("neyra.main.QSystemTrayIcon.show"), \
+                patch.object(Assistant, "check_for_updates") as check:
+            assistant = Assistant(APP)
+            self.addCleanup(assistant.cleanup)
+            labels = [label.text() for label in assistant.history.findChildren(QLabel)]
+            self.assertIn(f"Current version: {__version__}", labels)
+            assistant.history.check_updates_button.click()
+            check.assert_called_once_with(manual=True)
+
     def test_speaker_turns_keep_overlap_and_unknown_words(self):
         words = validated_words([
             {"text": "First", "start": 0, "end": 1},
@@ -121,10 +132,10 @@ class MeetingTests(unittest.TestCase):
         with patch("neyra.hotkeys.Hotkeys.start"), patch("neyra.main.QSystemTrayIcon.show"):
             assistant = Assistant(APP)
         self.addCleanup(assistant.cleanup)
-        with patch("neyra.main.bridge_path", side_effect=RuntimeError("Run setup_meeting_models.py")), patch("neyra.main.Microphone") as microphone:
+        with patch("neyra.main.bridge_path", side_effect=RuntimeError("Python meeting runtime unavailable")), patch("neyra.main.Microphone") as microphone:
             assistant.start_notetaker()
         microphone.assert_not_called()
-        self.assertIn("setup_meeting_models", assistant.history.notetaker_status.text())
+        self.assertIn("Python meeting runtime unavailable", assistant.history.notetaker_status.text())
         self.assertFalse(assistant.notetaker_active)
 
     def test_dashboard_settings_are_isolated_in_test_directory(self):
@@ -302,11 +313,13 @@ class MeetingTests(unittest.TestCase):
             command = run.call_args.args
             included = [arg for arg in command if str(arg).startswith(("--include-data-dir=", "--include-raw-dir="))]
             self.assertEqual({str(arg).rsplit("=", 1)[-1] for arg in included},
-                             {"assets/model", "assets/engine", "assets/meeting-models", "licenses"})
+                             {"assets/model", "assets/engine", "licenses"})
             self.assertIn("--jobs=12", command)
             self.assertIn("--include-package=piper", command)
             self.assertIn("--include-package-data=piper", command)
             self.assertIn("--include-package=onnxruntime", command)
+            self.assertIn("--include-package=ai_edge_litert", command)
+            self.assertIn("--include-package=filelock", command)
             self.assertFalse(any("tools" in str(arg) for arg in included))
 
     def test_macos_build_names_the_bundle_without_overriding_its_executable_path(self):

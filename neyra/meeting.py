@@ -1,7 +1,6 @@
 """Meeting model bridge and timestamped transcript formatting."""
 import json
 import math
-import os
 from pathlib import Path
 import queue
 import subprocess
@@ -12,17 +11,19 @@ from collections import deque
 
 
 def bridge_path():
-    configured = os.environ.get("NEYRA_MEETING_MODELS")
-    if configured:
-        candidate = Path(configured).expanduser().resolve()
-    else:
-        name = "neyra-meeting-models.exe" if os.name == "nt" else "neyra-meeting-models"
-        roots = [Path(__file__).resolve().parent.parent, Path(sys.executable).parent]
-        candidates = [root / "assets" / "meeting-models" / name for root in roots]
-        candidate = next((path for path in candidates if path.is_file()), candidates[0])
-    if not candidate.is_file():
-        raise RuntimeError("Meeting models are not installed. Run uv run python scripts/setup_meeting_models.py from the Neyra project folder, then retry.")
-    return candidate
+    return Path(sys.executable)
+
+
+def bridge_arguments():
+    if getattr(sys, "frozen", False) or "__compiled__" in globals():
+        return ["--meeting-runtime"]
+    return ["-m", "neyra.meeting_runtime"]
+
+
+def bridge_working_directory(executable):
+    if getattr(sys, "frozen", False) or "__compiled__" in globals():
+        return executable.parent
+    return Path(__file__).resolve().parent.parent
 
 
 class MeetingModels:
@@ -39,7 +40,7 @@ class MeetingModels:
             if self._closed:
                 raise RuntimeError("Neyra is shutting down.")
             process = subprocess.Popen(
-                [str(executable)], cwd=executable.parent,
+                [str(executable), *bridge_arguments()], cwd=bridge_working_directory(executable),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -84,6 +85,11 @@ class MeetingModels:
                 kind = event.get("event")
                 if kind == "progress":
                     progress(str(event.get("message", "Processing meeting models...")))
+                elif kind == "model_loaded":
+                    model, version = event.get("model"), event.get("model_version")
+                    if isinstance(model, str) and isinstance(version, str):
+                        from .model_usage import model_loaded
+                        model_loaded(model, version)
                 elif kind == "result":
                     return event
                 elif kind in ("error", "fatal"):

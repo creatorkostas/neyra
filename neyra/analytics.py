@@ -174,10 +174,6 @@ class AnalyticsPanel(QScrollArea):
         box = QVBoxLayout(content)
         box.setContentsMargins(0, 0, 8, 0)
         box.setSpacing(16)
-        heading = QLabel("Your activity")
-        heading.setObjectName("workspaceTitle")
-        heading.setWordWrap(True)
-        box.addWidget(heading)
         self.values = {}
         self._section(box, "Saved voice notes", (
             ("dictations", "Saved dictations"), ("words", "Words in saved dictations"),
@@ -224,6 +220,7 @@ class AnalyticsPanel(QScrollArea):
             label = QLabel(text)
             label.setWordWrap(True)
             value = QLabel("0")
+            value.setObjectName("metric")
             value.setTextFormat(Qt.TextFormat.PlainText)
             value.setWordWrap(True)
             value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)

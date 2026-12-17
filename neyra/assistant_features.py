@@ -224,6 +224,7 @@ class AssistantFeatures(QObject):
         if self.voice_session:
             return
         self.owner.history.show_page(8)
+        self.owner.history.assistant_view.open()
         if tab is not None:
             self.panel.tabs.setCurrentIndex(tab)
         self.owner.show_history()

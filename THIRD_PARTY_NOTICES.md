@@ -10,6 +10,9 @@ include third-party software under its own licenses.
 - **ONNX** (used once to rewrite the Voz decoder batch): Apache License, version
   2.0. See `packaging/licenses/ONNX-LICENSE.txt` and the
   [upstream source](https://github.com/onnx/onnx).
+- **LiteRT 2.3**: Apache License, version 2.0. The Python runtime is installed
+  from `ai-edge-litert`; see the
+  [upstream source](https://github.com/google-ai-edge/LiteRT).
 
 The build script includes these license texts in the app's `licenses` directory.
 Piper voice weights download separately on first use. The default voice is
@@ -26,3 +29,12 @@ Source-Available License, not MIT. Copyright © 2026 Desert Ant
 Labs B.V. See `packaging/licenses/DesertAnt-LICENSE.md` and
 [the runtime notes](docs/providers-and-python-voz.md). Voz is powered by
 [Desert Ant Labs](https://desertant.com).
+
+## Python meeting runtime
+
+`neyra/align_runtime.py`, `neyra/who_runtime.py`, `neyra/clear_runtime.py`, and
+`neyra/gist_runtime.py` adapt the Desert Ant Core 4.0.0 SDK at commit
+`9ac125cc4b10696a7ae1d18723fb585b8c025ee1`. Their model weights download from
+Hugging Face on first use and remain under the Desert Ant Labs Source-Available
+License. The full license pointer is in `packaging/licenses/DesertAnt-LICENSE.md`.
+Clear also retains the DeepFilterNet 3 MIT notice in its Python module.

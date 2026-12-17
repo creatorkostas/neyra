@@ -2,6 +2,7 @@
 import hashlib
 from collections import deque
 import html
+import json
 import math
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 VOICE = "en_US-lessac-medium"
 MAX_STREAM_CHARS = 24000
 MAX_STREAM_PENDING = 128
+VOICE_IDLE_SECONDS = 300
 _REVISION = "5041a7a49ae5b3a0f30e6837769eb03fdbb231bd"
 VOICE_CATALOG = {
     VOICE: {"label": "Lessac · US English", "language": "en-US",
@@ -312,7 +314,8 @@ class PiperSpeech:
 
     def _load_voice(self, cancel, voice_id=VOICE):
         if self._voice is None or self._loaded_voice_id != voice_id:
-            from piper import PiperVoice
+            import onnxruntime
+            from piper import PiperConfig, PiperVoice
 
             self._emit(self._on_status, "Preparing Piper voice")
             for name in (f"{voice_id}.onnx", f"{voice_id}.onnx.json"):
@@ -322,17 +325,46 @@ class PiperSpeech:
                 _download(self.cache_dir, name, cancel, voice_id)
             _check_cancel(cancel)
             self._emit(self._on_status, "Loading Piper voice")
-            self._voice = PiperVoice.load(self.cache_dir / f"{voice_id}.onnx", use_cuda=False,
-                                          download_dir=self.cache_dir)
+            # PiperVoice.load has no session options; its defaults use twice the RAM and every core.
+            options = onnxruntime.SessionOptions()
+            options.intra_op_num_threads = min(4, os.cpu_count() or 1)
+            options.enable_cpu_mem_arena = False
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            config = json.loads((self.cache_dir / f"{voice_id}.onnx.json").read_text(encoding="utf-8"))
+            self._voice = None  # never hold two voices
+            self._voice = PiperVoice(
+                config=PiperConfig.from_dict(config), download_dir=self.cache_dir,
+                session=onnxruntime.InferenceSession(str(self.cache_dir / f"{voice_id}.onnx"), sess_options=options,
+                                                     providers=["CPUExecutionProvider"]))
             self._loaded_voice_id = voice_id
         _check_cancel(cancel)
         return self._voice
+
+    def _speak_text(self, text, cancel, voice_id, speed):
+        # Separate from _work so no local keeps the voice alive while idle.
+        voice = self._load_voice(cancel, voice_id)
+        syn_config = None
+        if speed != 1.0:
+            from piper import SynthesisConfig
+
+            syn_config = SynthesisConfig(length_scale=1.0 / speed)
+        self._emit(self._on_status, "Speaking")
+        for sentence in _sentences(text):
+            _check_cancel(cancel)
+            chunks = (voice.synthesize(sentence) if syn_config is None
+                      else voice.synthesize(sentence, syn_config=syn_config))
+            for chunk in chunks:
+                _check_cancel(cancel)
+                _play(chunk, cancel)
 
     def _work(self):
         try:
             while True:
                 with self._condition:
-                    self._condition.wait_for(lambda: self._chunks or self._closed)
+                    if not self._condition.wait_for(lambda: self._chunks or self._closed,
+                                                    VOICE_IDLE_SECONDS if self._voice else None):
+                        self._voice = None
+                        continue
                     if self._closed:
                         return
                     text = self._chunks.popleft()
@@ -346,20 +378,7 @@ class PiperSpeech:
                     text = spoken_text(text)
                     _check_cancel(cancel)
                     if text:
-                        voice = self._load_voice(cancel, voice_id)
-                        syn_config = None
-                        if speed != 1.0:
-                            from piper import SynthesisConfig
-
-                            syn_config = SynthesisConfig(length_scale=1.0 / speed)
-                        self._emit(self._on_status, "Speaking")
-                        for sentence in _sentences(text):
-                            _check_cancel(cancel)
-                            chunks = (voice.synthesize(sentence) if syn_config is None
-                                      else voice.synthesize(sentence, syn_config=syn_config))
-                            for chunk in chunks:
-                                _check_cancel(cancel)
-                                _play(chunk, cancel)
+                        self._speak_text(text, cancel, voice_id, speed)
                     _check_cancel(cancel)
                 except _Cancelled:
                     with self._condition:

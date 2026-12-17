@@ -32,9 +32,19 @@ uv run python -m neyra.main
 
 This uses the Python 3.12 version specified in `.python-version`.
 
-In **Voice settings**, choose **Whistle** for live text or **Voz** for a final transcript after recording stops. Selecting an engine loads its model in the background. Voz downloads about 1.2 GB on first use and caches the files locally. Its loaded model uses about 1.2 GB of RAM and at most four inference threads. Neyra keeps loaded models in memory until you quit.
+In **Voice settings**, choose **Whistle** for live text or **Voz** for a final transcript after recording stops. Selecting an engine loads its model in the background. Voz downloads about 1.2 GB on first use and caches the files locally. On a GPU its weights live in about 1.2 GB of video memory and it stays loaded while selected; on Windows, Neyra then drops its leftover loading buffers from physical RAM, although about 1.5 GB stays reserved (commit) until Voz unloads. On the CPU it uses 2–3 GB of RAM and at most four inference threads, unloads after five idle minutes, and reloads when you start recording. Switching to Whistle unloads Voz.
 
 The Home capture bar shows model loading and transcription status. Voz uses Python and ONNX Runtime, runs the encoder on the GPU through WebGPU (or CoreML on macOS), and needs no Node.js installation. Model weights download on first use. See [providers and Python Voz](docs/providers-and-python-voz.md) for setup, measured results, and current validation limits.
+
+## Android companion
+
+The early [Android companion](https://github.com/creatorkostas/neyra-android)
+can discover this computer, save spoken or typed notes, and sync reminders on
+the same local network. Install optional dependencies with
+`uv sync --locked --extra companion`, then open **Android companion** in the
+tray, Home, or **Voice settings**. The service is opt-in and
+uses encrypted connections with explicit phone pairing.
+See [companion setup and limitations](docs/android-companion.md).
 
 ## Set up dictation
 
@@ -197,6 +207,20 @@ Windows and Linux release packages use `--onefile`.
 
 **Packaging caveat:** Cactus's fetched engine layout may change, and some distributions may contain multiple libraries. The build deliberately fails instead of silently falling back to online downloads. If `NEEDLE3_LIB_PATH` is ignored by a future Cactus release or native dependencies are missing, verify against that release and adjust the packaging.
 
+## App updates
+
+Packaged Neyra builds check GitHub's latest stable release shortly after startup.
+When a newer release is available, Neyra offers to download and install the matching
+Windows, Linux, or Apple silicon macOS package. The download is verified against
+GitHub's SHA-256 asset digest, then applied when Neyra exits; choosing **Restart
+now** finishes the update immediately. Use the tray menu's **Check for updates
+(.update)** item to check manually. Source/development runs do not self-update.
+Arch installations must be updated through their package manager or AUR.
+
+The embedded application version lives in `neyra/version.py` and must match
+`pyproject.toml` and the release tag. The release workflow checks these values
+before building.
+
 ## Publish a release
 
 Push a version tag such as `v0.1.0` to build the Windows, Linux, and Apple silicon macOS packages and publish them as GitHub release assets. The workflow also builds all three on pushes to `main`.
@@ -223,15 +247,17 @@ Tagged releases also attach `neyra-bin-VERSION-aur.tar.gz`, a submission archive
 
 Global shortcuts work through `pynput` on Windows and X11. They are **not** generally supported by pynput on native Wayland. For Wayland, use the tray menu or set up compositor-specific bindings / a desktop portal integration in a later iteration. Tray visibility also depends on the desktop environment.
 
-## Set up meeting models
+## Meeting models
 
-Build the native meeting helper with the setup script:
+Meeting processing runs in Python with ONNX Runtime and LiteRT; no Swift
+toolchain or helper build is needed. Run `uv sync` as usual. Align, Who, Clear,
+and Gist download their pinned model files from Hugging Face on first use and
+cache them locally. Processing remains on this computer.
 
-```powershell
-uv run python scripts/setup_meeting_models.py
-```
-
-The helper uses the Desert Ant Swift SDK for Windows support. See [meeting runtime setup](runtime/meeting-models/README.md) for the Swift toolchain, C++ tools, and build options. The executable and its runtime libraries belong in `assets/meeting-models`. Set `NEYRA_MEETING_MODELS` to an absolute executable path to use another location.
+Model licensing contacts Desert Ant Labs with an install identifier, model and
+SDK versions, platform, and Neyra app identifier. It does not send meeting
+audio or transcripts. See [third-party notices](THIRD_PARTY_NOTICES.md) for the
+license and attribution.
 
 Under **Notes → Meetings**:
 
@@ -244,11 +270,14 @@ These settings apply to new recordings. Speaker labels and audio cleanup default
 
 Open a meeting to see its timestamped transcript and **Word timestamps** tab. The start and end cells indicate whether Align refined that boundary or kept Voz's timing. **Copy transcript** includes timestamps and enabled speaker labels. The meeting card menu also offers **Copy plain text**.
 
-Model weights download on first use and are cached by the SDK. The native SDK also contacts Desert Ant for license activation. Audio processing runs locally. See the runtime guide for network and licensing details.
+Model weights download on first use and are cached locally. Audio processing runs locally. When Voz or a meeting model loads, Neyra also contacts Desert Ant Labs for license activation; this sends no audio or transcripts. See [what is sent](docs/providers-and-python-voz.md#attribution).
 
 A failed processing attempt keeps the mixed recording in memory for **Retry processing**. You can disable an optional model before retrying, or choose **Discard recording**. Closing Neyra discards that unsaved recording. Successful processing removes temporary audio files; existing saved notes cannot be reprocessed without their audio.
 
-The build script includes `assets/meeting-models` when present and excludes development toolchain installers. Voz now uses Python ONNX Runtime and needs no Node.js installation. Verify the native helper and packaged application on the target machine before distributing.
+The build bundles the Python runtime and inference libraries. Meeting model
+weights download on first use; Swift and Node.js are not build or runtime
+requirements. Verify the packaged application on the target machine before
+distributing.
 
 ## Text insertion
 

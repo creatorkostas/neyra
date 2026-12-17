@@ -64,7 +64,12 @@ def relaxed_decoder(root, directory=None):
     downloaded decoder changes.
     """
     source = Path(root) / 'decoder.onnx'
+    directory = Path(directory or cache_directory())
     try:
+        version = f'{source.stat().st_size}-{int(source.stat().st_mtime)}'
+        builds = list(directory.glob('decoder-dynamic-*.onnx'))
+        if len(builds) == 1 and builds[0].stem.endswith('-' + version):
+            return builds[0]  # skips importing onnx, which costs 47 MB
         import onnx
         model = onnx.load(str(source))
         dimensions = model.graph.input[0].type.tensor_type.shape.dim
@@ -80,9 +85,7 @@ def relaxed_decoder(root, directory=None):
         if dim and dim[0].dim_value == lanes:
             dim[0].ClearField('dim_value')
             dim[0].dim_param = 'batch'
-    directory = Path(directory or cache_directory())
-    stamp = f'{lanes}-{source.stat().st_size}-{int(source.stat().st_mtime)}'
-    target = directory / f'decoder-dynamic-{stamp}.onnx'
+    target = directory / f'decoder-dynamic-{lanes}-{version}.onnx'
     try:
         directory.mkdir(parents=True, exist_ok=True)
         if not target.is_file():
@@ -144,6 +147,23 @@ def session_providers(provider, name, device=None):
     if provider and name in GPU_SESSIONS:
         return [(provider, provider_options(provider, device)), CPU_PROVIDER]
     return [CPU_PROVIDER]
+
+
+def release_loader_memory():
+    """Drop pages left over from loading out of physical RAM on Windows.
+
+    The encoder weights live in VRAM after loading, but the WebGPU upload buffers
+    keep about 600 MB resident. They stay committed until the session closes;
+    no provider option frees them. Pages still in use return on first access.
+    """
+    if sys.platform != 'win32':
+        return
+    import ctypes
+    from ctypes import wintypes
+    trim = ctypes.WinDLL('kernel32').SetProcessWorkingSetSize
+    trim.argtypes = (wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t)
+    everything = ctypes.c_size_t(-1).value
+    trim(wintypes.HANDLE(-1), everything, everything)  # -1 is the current process
 
 
 def model_directory(status):
@@ -296,6 +316,10 @@ class VozEngine:
         if type(self.lanes) is not int or not 1 <= self.lanes <= 64:
             raise ValueError('Expected a native Voz decoder batch of 1–64 lanes.')
         self._lock = threading.Lock()
+        from .model_usage import model_loaded
+        model_loaded('voz', 'v0.5.0')
+        if self.provider:
+            release_loader_memory()
 
     def _load_sessions(self, ort, root, options, provider, device, decoder=None):
         sessions = {}
