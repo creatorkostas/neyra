@@ -36,7 +36,7 @@ class VozMemoryTests(unittest.TestCase):
         patcher = patch("neyra.voz.VozEngine")
         self.engine_class = patcher.start()
         self.addCleanup(patcher.stop)
-        self.engine_class.side_effect = lambda status, closed: Mock(
+        self.engine_class.side_effect = lambda status, closed, device: Mock(
             provider=provider, close=closed.set, transcribe=Mock(return_value={"text": "Hi."}))
         return worker
 
@@ -76,19 +76,39 @@ class VozMemoryTests(unittest.TestCase):
             worker.thread.join(2)
             self.assertFalse(worker.thread.is_alive())
 
-    def test_only_a_cpu_voz_unloads_when_idle(self):
-        with patch("neyra.stt.VOZ_IDLE_SECONDS", 0.05):
-            worker = self.voz_worker(None)
-            worker.prepare_voz()
-            self.settle(lambda: worker._voz_idle_unloaded)
-            chunks = queue.Queue(); chunks.put(np.ones(160, dtype=np.float32)); chunks.put(None)
-            self.assertEqual(worker._run_voz(chunks), "Hi.")
-            self.assertEqual(self.engine_class.call_count, 2)
-            gpu = self.voz_worker("WebGpuExecutionProvider")
-            gpu.prepare_voz()
-            self.settle(lambda: gpu._voz_engine is not None)
-            time.sleep(0.15)
-            self.assertIsNotNone(gpu._voz_engine)
+    def test_idle_unload_follows_the_setting_and_reloads_for_a_recording(self):
+        worker = self.voz_worker("Vulkan")
+        worker.prepare_voz()
+        self.settle(lambda: worker._voz_engine is not None)
+        time.sleep(0.15)
+        self.assertIsNotNone(worker._voz_engine)  # unlimited by default
+        worker.configure_voz("auto", 0.05 / 60)
+        self.settle(lambda: worker._voz_idle_unloaded)
+        self.assertIsNone(worker._voz_engine)
+        chunks = queue.Queue(); chunks.put(np.ones(160, dtype=np.float32)); chunks.put(None)
+        self.assertEqual(worker._run_voz(chunks), "Hi.")
+        self.assertEqual(self.engine_class.call_count, 2)
+
+    def test_choosing_unlimited_cancels_a_running_idle_timer(self):
+        worker = self.voz_worker("Vulkan")
+        worker.configure_voz("auto", 0.3 / 60)
+        worker._start_voz()
+        worker._settle_voz()
+        worker.configure_voz("auto", 0)
+        time.sleep(0.5)
+        self.assertIsNotNone(worker._voz_engine)
+
+    def test_a_new_runtime_reloads_voz_after_the_current_recording(self):
+        worker = self.voz_worker("Vulkan")
+        first = worker._start_voz()
+        chunks = queue.Queue(); chunks.put(np.ones(160, dtype=np.float32))
+        worker.run(chunks, model="voz")
+        worker.configure_voz("cpu", 0)
+        time.sleep(0.05)
+        self.assertIs(worker._voz_engine, first)
+        chunks.put(None)
+        self.settle(lambda: worker._voz_engine not in (None, first))
+        self.assertEqual([call.kwargs["device"] for call in self.engine_class.call_args_list], ["auto", "cpu"])
 
 
 class RegressionTests(unittest.TestCase):
@@ -110,6 +130,18 @@ class RegressionTests(unittest.TestCase):
             assistant = Assistant(APP)
         self.addCleanup(assistant.cleanup)
         return assistant
+
+    def test_voz_settings_are_saved_and_applied(self):
+        assistant = self.make_assistant()
+        dashboard = assistant.history
+        self.assertEqual((assistant.engine._voz_runtime, assistant.engine._voz_idle_seconds), ("auto", 0))
+        dashboard.voz_runtime_choice.setCurrentIndex(dashboard.voz_runtime_choice.findData("cpu"))
+        dashboard.voz_unload_choice.setCurrentIndex(dashboard.voz_unload_choice.findData("15"))
+        self.assertEqual((assistant.engine._voz_runtime, assistant.engine._voz_idle_seconds), ("cpu", 900))
+        dashboard.settings.sync()
+        reopened = HistoryDashboard()
+        self.addCleanup(reopened.deleteLater)
+        self.assertEqual((reopened.voz_runtime_choice.currentData(), reopened.voz_unload_choice.currentData()), ("cpu", "15"))
 
     def test_microphone_always_closes_and_unblocks_worker(self):
         chunks = queue.Queue()

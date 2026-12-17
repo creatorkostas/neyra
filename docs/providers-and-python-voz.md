@@ -84,6 +84,9 @@ normal install needs no configuration:
 | macOS | `onnxruntime` | CoreML |
 | Other | `onnxruntime` | CPU only |
 
+**Voice settings → Speech model → Voz runtime** selects the runtime. The variables
+below override it for diagnosis and benchmarks, and disable that setting.
+
 `NEYRA_VOZ_DEVICE` accepts `auto` (default), `cpu`, `gpu`, `webgpu`, or `vulkan`.
 `NEYRA_VOZ_ONNX_PROVIDER` names an installed provider explicitly and overrides the
 device setting. `NEYRA_VOZ_CACHE_DIR` relocates the OpenVINO kernel cache, which
@@ -135,8 +138,8 @@ the Vulkan loader that ships with GPU drivers through `ctypes`, so it adds no
 dependency. The decoder stays on ONNX Runtime's CPU provider.
 
 Windows uses it automatically with a discrete GPU that has Vulkan 1.2, 16-bit
-floats, and 16-bit storage. `NEYRA_VOZ_DEVICE=vulkan` also tries integrated GPUs
-and Linux, which are untested; `NEYRA_VOZ_DEVICE=webgpu` skips it. If loading
+floats, and 16-bit storage. Choosing **Vulkan** explicitly also tries integrated GPUs
+and Linux, which are untested; choosing **WebGPU** skips it. If loading
 fails, or a run fails later (for example after a driver restart), the engine logs
 the error, opens the ONNX Runtime sessions, and repeats the same audio there.
 
@@ -156,7 +159,9 @@ system memory to evict VRAM into, about 1.15 GB here. Plain Direct3D 12 and
 Vulkan allocations show the same charge before anything is uploaded. Offering the
 memory with `ALLOW_DECOMMIT` did not release it, and shared heaps only move the
 charge out of the process counter. The Vulkan encoder frees its upload buffer
-after loading, which leaves 1.39 GB committed instead of 1.6-1.8 GB.
+after loading, which leaves 1.39 GB committed instead of 1.6-1.8 GB. Unloading Voz
+releases all of it: **Unload Voz after idle for** does that after a chosen time
+(default: unlimited), and the reload starts as soon as the next recording does.
 
 The shaders are GLSL in `neyra/voz_shaders/`, with the compiled SPIR-V beside
 them. After editing one, rebuild it with `glslc` from the Vulkan SDK:

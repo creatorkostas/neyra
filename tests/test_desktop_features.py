@@ -225,7 +225,7 @@ class RuntimeAndStartup(unittest.TestCase):
         statuses = []
         worker.model_status.connect(lambda *args: statuses.append(args))
         engine = Mock()
-        def load(progress, closed):
+        def load(progress, closed, device):
             progress("downloading", "encoder", 25)
             return engine
         with patch("neyra.voz.VozEngine", side_effect=load) as loaded:

@@ -166,6 +166,13 @@ def use_vulkan(platform=None, requested=None, device=None):
     return device == 'vulkan' or (platform or sys.platform) == 'win32' and device in ('auto', 'gpu')
 
 
+def runtime_choices(platform=None):
+    """(label, value) pairs for the runtime setting; values match ``NEYRA_VOZ_DEVICE``."""
+    if (platform or sys.platform) == 'darwin':
+        return [('Automatic (recommended)', 'auto'), ('CPU', 'cpu')]
+    return [('Automatic (recommended)', 'auto'), ('Vulkan', 'vulkan'), ('WebGPU', 'webgpu'), ('CPU', 'cpu')]
+
+
 def release_loader_memory():
     """Drop pages left over from loading out of physical RAM on Windows.
 
@@ -295,7 +302,7 @@ def splice(previous, following, at):
 class VozEngine:
     gpu = None
 
-    def __init__(self, status=lambda *args: None, closed=None):
+    def __init__(self, status=lambda *args: None, closed=None, device='auto'):
         import onnxruntime as ort
         self.closed = closed or threading.Event()
         self.directory = root = model_directory(status)
@@ -313,7 +320,8 @@ class VozEngine:
         options.intra_op_num_threads = min(4, os.cpu_count() or 1)
         options.inter_op_num_threads = 1
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        self.device = os.environ.get('NEYRA_VOZ_DEVICE', 'auto').strip().lower()
+        # The environment overrides the saved setting, for diagnosis and benchmarks.
+        self.device = (os.environ.get('NEYRA_VOZ_DEVICE') or device).strip().lower()
         # Reports an invalid setting even when Vulkan ends up doing the work.
         self.provider = select_provider(ort.get_available_providers(), device=self.device)
         if use_vulkan(device=self.device):
