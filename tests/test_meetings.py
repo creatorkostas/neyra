@@ -50,6 +50,17 @@ class MeetingTests(unittest.TestCase):
         self.assertIsNone(assistant.engine._whistle_thread)
         self.assertIsNone(assistant.engine._voz_prepare_thread)
 
+    def test_settings_show_version_and_request_manual_update_check(self):
+        from neyra.version import __version__
+        with patch("neyra.hotkeys.Hotkeys.start"), patch("neyra.main.QSystemTrayIcon.show"), \
+                patch.object(Assistant, "check_for_updates") as check:
+            assistant = Assistant(APP)
+            self.addCleanup(assistant.cleanup)
+            labels = [label.text() for label in assistant.history.findChildren(QLabel)]
+            self.assertIn(f"Current version: {__version__}", labels)
+            assistant.history.check_updates_button.click()
+            check.assert_called_once_with(manual=True)
+
     def test_speaker_turns_keep_overlap_and_unknown_words(self):
         words = validated_words([
             {"text": "First", "start": 0, "end": 1},

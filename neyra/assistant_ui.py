@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QTextEdit, QFrame, QListWidget, QDateTimeEdit, QScrollArea,
 )
 from .ui import DashboardComboBox
+from .themes import color as theme_color
 
 
 def note(text):
@@ -37,7 +38,7 @@ class AssistantDateTimeEdit(QDateTimeEdit):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         color = "#565a6a" if self.isEnabled() else "#979087"
-        painter.setPen(QPen(QColor(color), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.setPen(QPen(QColor(theme_color(color)), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         x, y = self.width() - 19, self.height() // 2
         painter.drawLine(x - 4, y - 2, x, y + 2)
         painter.drawLine(x, y + 2, x + 4, y - 2)
@@ -62,7 +63,10 @@ class AssistantPanel(QWidget):
         card = QFrame()
         card.setObjectName("settingsCard")
         account = QVBoxLayout(card)
-        account.addWidget(note("ChatGPT account"))
+        account.setContentsMargins(18, 14, 18, 14)
+        heading = QLabel("ChatGPT account")
+        heading.setObjectName("sectionTitle")
+        account.addWidget(heading)
         row = QHBoxLayout()
         self.accounts = DashboardComboBox()
         self.accounts.setMinimumWidth(160)
@@ -88,7 +92,6 @@ class AssistantPanel(QWidget):
         account.addLayout(limits)
         self.account_status = note("Connect to use AI. Voice controls and your daily briefing work locally.")
         account.addWidget(self.account_status)
-        root.addWidget(card)
 
         self.tabs = QTabWidget()
         root.addWidget(self.tabs, 1)
@@ -110,22 +113,6 @@ class AssistantPanel(QWidget):
         command_box.addLayout(row)
         self.command_result = editor("Command results appear here.", True)
         command_box.addWidget(self.command_result, 1)
-        command_box.addWidget(note("Assistant apps · Save a name and an executable, then say “open” and that name."))
-        row = QHBoxLayout()
-        self.app_name = QLineEdit()
-        self.app_name.setPlaceholderText("App name, for example music")
-        self.app_name.setMaxLength(50)
-        row.addWidget(self.app_name, 1)
-        self.add_app = QPushButton("Choose executable")
-        row.addWidget(self.add_app)
-        self.remove_app = QPushButton("Remove app")
-        row.addWidget(self.remove_app)
-        command_box.addLayout(row)
-        self.apps = QListWidget()
-        self.apps.setMaximumHeight(90)
-        self.apps.setAccessibleName("Saved assistant apps")
-        command_box.addWidget(self.apps)
-
         selected = self.page("Selected text").layout()
         self.selection_hint = note("Ask the assistant to work with selected text, or paste below. Review before sending.")
         selected.addWidget(self.selection_hint)
@@ -256,6 +243,28 @@ class AssistantPanel(QWidget):
         self.agenda.setAccessibleName("Local agenda")
         agenda_form.addWidget(self.agenda)
         briefing.addWidget(self.agenda_form)
+
+        apps_box = self.page("Apps").layout()
+        apps_box.addWidget(note("Assistant apps · Save a name and an executable, then say “open” and that name."))
+        row = QHBoxLayout()
+        self.app_name = QLineEdit()
+        self.app_name.setPlaceholderText("App name, for example music")
+        self.app_name.setMaxLength(50)
+        row.addWidget(self.app_name, 1)
+        self.add_app = QPushButton("Choose executable")
+        row.addWidget(self.add_app)
+        self.remove_app = QPushButton("Remove app")
+        row.addWidget(self.remove_app)
+        apps_box.addLayout(row)
+        self.apps = QListWidget()
+        self.apps.setMaximumHeight(90)
+        self.apps.setAccessibleName("Saved assistant apps")
+        apps_box.addWidget(self.apps)
+
+        apps_box.addStretch()
+        account_box = self.page("Account").layout()
+        account_box.addWidget(card)
+        account_box.addStretch()
 
         bottom = QHBoxLayout()
         self.status = note("Only text you send is shared with assistant.")

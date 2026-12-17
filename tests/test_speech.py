@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -144,9 +145,10 @@ class PiperSpeechTests(unittest.TestCase):
         voice = Mock()
         voice.synthesize.side_effect = lambda text: iter([])
         fake_piper = Mock()
-        fake_piper.PiperVoice.load.return_value = voice
+        fake_piper.PiperVoice.return_value = voice
+        (self.cache / f"{speech.VOICE}.onnx.json").write_text("{}", encoding="utf-8")
         helper, errors, _, ready = self.helper()
-        with patch.dict(sys.modules, {"piper": fake_piper}), patch.object(speech, "_verified", return_value=True), patch.object(
+        with patch.dict(sys.modules, {"piper": fake_piper}), patch("onnxruntime.InferenceSession") as session, patch.object(speech, "_verified", return_value=True), patch.object(
             speech, "_download"
         ) as download:
             helper.speak("First.")
@@ -154,9 +156,30 @@ class PiperSpeechTests(unittest.TestCase):
             ready.clear()
             helper.speak("Second.")
             self.assertTrue(ready.wait(2))
-            fake_piper.PiperVoice.load.assert_called_once_with(
-                self.cache / f"{speech.VOICE}.onnx", use_cuda=False, download_dir=self.cache)
+            fake_piper.PiperVoice.assert_called_once()
+            session.assert_called_once()
+            self.assertEqual(session.call_args.args, (str(self.cache / f"{speech.VOICE}.onnx"),))
+            self.assertEqual(session.call_args.kwargs["providers"], ["CPUExecutionProvider"])
+            self.assertFalse(session.call_args.kwargs["sess_options"].enable_cpu_mem_arena)
             self.assertEqual(download.call_count, 2)
+        self.assertFalse(errors)
+
+    def test_idle_voice_is_released(self):
+        helper, errors, _, ready = self.helper()
+
+        def load(cancel, voice_id):
+            helper._voice = Mock()
+            helper._voice.synthesize.side_effect = lambda text: iter([])
+            return helper._voice
+
+        helper._load_voice = load
+        with patch.object(speech, "VOICE_IDLE_SECONDS", 0.05):
+            helper.speak("Hello.")
+            self.assertTrue(ready.wait(2))
+            deadline = time.monotonic() + 2
+            while helper._voice is not None and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertIsNone(helper._voice)
         self.assertFalse(errors)
 
     def test_failure_is_reported_without_a_qt_or_system_tts_fallback(self):

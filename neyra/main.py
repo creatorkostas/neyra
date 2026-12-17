@@ -8,8 +8,8 @@ import shutil
 from pathlib import Path
 import numpy as np
 from datetime import datetime
-from PySide6.QtCore import Qt, QTimer, QPoint, Signal, QSize, QSettings, QObject, Slot, QProcess
-from PySide6.QtGui import QColor, QPainter, QPen, QAction, QFont
+from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, Signal, QSize, QSettings, QObject, Slot, QProcess
+from PySide6.QtGui import QColor, QPainter, QPen, QAction, QLinearGradient
 from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget, QPushButton, QFrame, QStackedWidget, QLineEdit, QTableWidget, QTableWidgetItem, QMessageBox, QAbstractItemView, QCheckBox, QScrollArea, QFileDialog
 from .audio import Microphone, input_devices
 from .stt import Transcriber
@@ -31,6 +31,7 @@ from .preferences_ui import ShortcutsPanel, DataPanel
 from .companion_ui import CompanionController
 from .shortcuts import load_bindings, validate_bindings, shortcut_label
 from .update import UpdateCheckThread, UpdateDownloadThread, apply_staged_update, is_packaged
+from .version import __version__
 
 
 def load_setting(settings, key, expected, default):
@@ -75,7 +76,9 @@ class Overlay(QWidget):
     def __init__(self):
         super().__init__()
         self.setFixedSize(410, 128)
-        self.setFont(QFont("Segoe UI", 10))
+        font = self.font()
+        font.setPixelSize(14)
+        self.setFont(font)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -85,8 +88,8 @@ class Overlay(QWidget):
         self.drag_offset = QPoint()
         self.level = 0.0
         self.phase = 0.0
-        self.state = "Ready"
-        self.text = "Hold Ctrl+Win to dictate"
+        self._state = "Ready"
+        self._text = "Hold Ctrl+Win to dictate"
         self.tick = QTimer(self)
         self.tick.timeout.connect(self.animate)
         self.tick.setInterval(33)
@@ -95,9 +98,33 @@ class Overlay(QWidget):
         self.action_button.setGeometry(326, 12, 64, 28)
         self.action_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.action_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.action_button.setStyleSheet("QPushButton { color: #ffffff; background: #365bd6; border: none; border-radius: 7px; font-size: 12px; padding: 3px; } QPushButton:hover { background: #2949ba; }")
         self.action_button.clicked.connect(self.cancel_requested.emit)
         self.action_button.hide()
+        self.style_button()
+
+    def style_button(self):
+        from .themes import color
+        self.action_button.setStyleSheet(
+            f"QPushButton {{ color: {color('#005bbc')}; background: {color('#f0f3fc')}; border: none; border-radius: 14px; font-size: 12px; padding: 3px; }} "
+            f"QPushButton:hover, QPushButton:pressed {{ background: {color('#dceaff')}; }}")
+
+    @property
+    def state(self):
+        return self._state
+
+    @state.setter
+    def state(self, value):
+        self._state = value
+        self.update()
+
+    @property
+    def text(self):
+        return self._text
+
+    @text.setter
+    def text(self, value):
+        self._text = value
+        self.update()
 
     def set_assistant_state(self, state, text=""):
         self.assistant_mode = True
@@ -113,37 +140,61 @@ class Overlay(QWidget):
     def set_plain_mode(self):
         self.assistant_mode = False
         self.action_button.hide()
+        self.update()
+
+    def set_level(self, value):
+        self.level = value
+        if self.isVisible() and not self.tick.isActive() and value > 0.001:
+            self.tick.start()
 
     def showEvent(self, event):
-        self.tick.start()
+        self.style_button()  # the theme may have changed since the last recording
+        self.set_level(self.level)
         super().showEvent(event)
 
     def hideEvent(self, event):
         self.tick.stop()
+        self.level = 0.0
         super().hideEvent(event)
 
     def animate(self):
         self.phase += 0.14
         self.level *= 0.89
+        if self.level < 0.001:
+            self.level = 0.0
+            self.tick.stop()
         self.update()
 
     def paintEvent(self, event):
+        from .themes import color
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(24, 31, 55, 248))
+        p.setBrush(QColor(color("#ffffff")))
+        p.setPen(QColor(color("#dde0e7")))
         p.drawRoundedRect(self.rect().adjusted(4, 4, -4, -4), 20, 20)
-        p.setPen(QColor("#c4d0f5"))
-        p.drawText(20, 30 if self.assistant_mode else 26, f"NEYRA   •   {self.state}")
-        for i in range(72):
-            x = 20 + i * 5.15
-            amp = min(1.0, self.level * 9.0)
-            h = 4 + amp * (8 + abs(math.sin(i * 0.46 + self.phase) * math.cos(i * .16)) * 28)
-            p.setPen(QPen(QColor("#93b6ff" if i < 25 else "#b5a4ef"), 2.6))
-            p.drawLine(int(x), int(66-h/2), int(x), int(66+h/2))
-        p.setPen(QColor("#d9dff2"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#e5484d" if self.state == "Error" else "#477dff"))
+        p.drawEllipse(22, 22, 8, 8)
+        font = p.font()
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor(color("#171c2d")))
+        p.drawText(40, 31, f"Neyra   ·   {self.state}")
+        font.setBold(False)
+        p.setFont(font)
+        wave = QLinearGradient(22, 0, 388, 0)
+        wave.setColorAt(0, QColor("#8fb4ff"))
+        wave.setColorAt(0.5, QColor("#477dff"))
+        wave.setColorAt(1, QColor("#a79bff"))
+        p.setPen(QPen(wave, 3.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        amp = min(1.0, self.level * 9.0)
+        for i in range(46):
+            x = 23 + i * 8.1
+            h = 3 + amp * (8 + abs(math.sin(i * 0.72 + self.phase) * math.cos(i * .25)) * 28)
+            p.drawLine(QPointF(x, 66 - h / 2), QPointF(x, 66 + h / 2))
+        p.setPen(QColor(color("#565a6a")))
         fm = p.fontMetrics()
-        p.drawText(20, 105, fm.elidedText(self.text, Qt.TextElideMode.ElideRight if self.assistant_mode else Qt.TextElideMode.ElideLeft, 370))
+        p.drawText(22, 105, fm.elidedText(self.text, Qt.TextElideMode.ElideRight if self.assistant_mode else Qt.TextElideMode.ElideLeft, 366))
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -158,17 +209,19 @@ class HistoryDashboard(QDialog):
     notetaker_stop = Signal()
     closed = Signal()
     companion_requested = Signal()
+    update_check_requested = Signal()
     history_cleared = Signal()
     transcript_deleted = Signal(object)
     restore_data_requested = Signal(object)
 
     def __init__(self):
         super().__init__()
+        from . import workspace_ui as workspace
         self.setObjectName("dashboard")
         self.setWindowTitle("Neyra")
         self.setWindowIcon(app_icon())
-        self.resize(1340, 840)
-        self.setMinimumSize(1000, 640)
+        self.resize(1120, 670)
+        self.setMinimumSize(1000, 480)
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setSizeGripEnabled(True)
@@ -185,7 +238,7 @@ class HistoryDashboard(QDialog):
         root.setSpacing(0)
         bar = QWidget()
         bar.setObjectName("windowBar")
-        bar.setFixedHeight(44)
+        bar.setFixedHeight(34)
         bar_layout = QHBoxLayout(bar)
         bar_layout.setContentsMargins(14, 2, 8, 2)
         bar_layout.addStretch()
@@ -204,24 +257,26 @@ class HistoryDashboard(QDialog):
             bar_layout.addWidget(button)
         bar.mousePressEvent = self.begin_window_drag
         root.addWidget(bar)
-        main = QVBoxLayout()
-        main.setSpacing(0)
+        main = QHBoxLayout()
+        main.setSpacing(6)
         root.addLayout(main, 1)
         self.sidebar = QFrame()
         self.sidebar.setObjectName("sidebar")
-        side = QHBoxLayout(self.sidebar)
-        side.setContentsMargins(16, 8, 16, 12)
+        side = QVBoxLayout(self.sidebar)
+        side.setContentsMargins(12, 4, 12, 18)
+        self.sidebar.setMinimumWidth(260)
         side.setSpacing(6)
         brand_row = QHBoxLayout()
         mark = QLabel()
-        mark.setPixmap(icon("brand", 28, "#365bd6").pixmap(28, 28))
+        brand_row.setContentsMargins(10, 0, 0, 0)
+        mark.setPixmap(app_icon().pixmap(32, 32))
         brand_row.addWidget(mark)
         brand = QLabel("Neyra")
         brand.setObjectName("brand")
         brand_row.addWidget(brand)
         brand_row.addStretch()
         side.addLayout(brand_row)
-        side.addSpacing(28)
+        side.addSpacing(18)
         self.nav_buttons = {}
         for index, name in ((9, "Home"), (0, "Notes"), (7, "Reminders"), (8, "Assistant")):
             button = QPushButton(name)
@@ -230,26 +285,27 @@ class HistoryDashboard(QDialog):
             button.setIcon(icon(name.lower()))
             button.setIconSize(QSize(20, 20))
             button.setCheckable(True)
-            button.setFixedHeight(38)
             button.clicked.connect(lambda checked=False, page=index: self.show_page(page))
             side.addWidget(button)
             self.nav_buttons[index] = button
         self.nav_buttons[9].setChecked(True)
-        side.addStretch(1)
-        for name, callback in (("Analytics", lambda: self.show_page(2)), ("Voice settings", lambda: self.show_page(6)), ("Help", self.show_help)):
+        for name, callback in (("Analytics", lambda: self.show_page(2)), ("Settings", lambda: self.show_page(12))):
             button = QPushButton(name)
             button.setObjectName("nav")
-            button.setProperty("neyra_icon", {"Analytics": "insights", "Voice settings": "settings", "Help": "help"}[name])
+            button.setProperty("neyra_icon", {"Analytics": "insights", "Settings": "settings", "Help": "help"}[name])
             button.setIcon(icon(button.property("neyra_icon")))
+            button.setIconSize(QSize(20, 20))
             button.clicked.connect(callback)
-            if name in ("Analytics", "Voice settings"):
+            if name == "Settings":
+                side.addStretch(1)
+            if name in ("Analytics", "Settings"):
                 button.setCheckable(True)
                 self.nav_buttons[2 if name == "Analytics" else 6] = button
             side.addWidget(button)
         main.addWidget(self.sidebar)
         shortcuts_bar = QWidget()
         shortcuts_layout = QHBoxLayout(shortcuts_bar)
-        shortcuts_layout.setContentsMargins(24, 0, 24, 10)
+        shortcuts_layout.setContentsMargins(0, 0, 0, 0)
         self.dictation_key_hint = QLabel()
         self.dictation_key_hint.setObjectName("muted")
         self.assistant_key_hint = QLabel()
@@ -258,29 +314,44 @@ class HistoryDashboard(QDialog):
         shortcuts_layout.addSpacing(24)
         shortcuts_layout.addWidget(self.assistant_key_hint)
         shortcuts_layout.addStretch()
-        main.addWidget(shortcuts_bar)
+        bar_layout.insertWidget(0, shortcuts_bar)
         content = QFrame()
         content.setObjectName("surface")
         body = QVBoxLayout(content)
-        body.setContentsMargins(30, 26, 30, 24)
-        body.setSpacing(20)
-        self.heading = QLabel("Dictation")
+        body.setContentsMargins(32, 14, 32, 14)
+        body.setSpacing(10)
+        self.breadcrumb = QPushButton()
+        self.breadcrumb.setObjectName("breadcrumb")
+        self.breadcrumb.clicked.connect(lambda: self.show_page(12))
+        body.addWidget(self.breadcrumb, 0, Qt.AlignmentFlag.AlignLeft)
+        header = self.page_header = QHBoxLayout()
+        self.heading = QLabel()
         self.heading.setObjectName("heading")
-        body.addWidget(self.heading)
+        header.addWidget(self.heading, 1)
+        self.note_search = icon_button("search", "Search notes")
+        self.note_search.clicked.connect(self.toggle_search)
+        header.addWidget(self.note_search)
+        self.new_note = icon_button("plus", "Start dictation")
+        self.new_note.setObjectName("round")
+        self.new_note.setFixedSize(44, 44)
+        self.new_note.clicked.connect(self.new_dictation)
+        header.addWidget(self.new_note)
+        body.addLayout(header)
         self.context_nav = QWidget()
         context = QHBoxLayout(self.context_nav)
         context.setContentsMargins(0, 0, 0, 0)
         self.context_buttons = {}
-        for page, title in ((0, "Dictations"), (1, "Meetings"), (6, "Microphone / models"),
-                            (10, "Shortcuts"), (3, "Dictionary"), (4, "Snippets"), (5, "Formatting"), (11, "Data")):
+        self.all_notes = True
+        for page, title in ((0, "All"), (1, "Meetings"), (-1, "Dictations")):
             button = QPushButton(title)
-            button.setObjectName("nav")
+            button.setObjectName("segment")
             button.setCheckable(True)
-            button.clicked.connect(lambda _=False, index=page: self.show_page(index))
+            button.clicked.connect(lambda _=False, i=page: self.filter_notes(i))
             context.addWidget(button)
             self.context_buttons[page] = button
         context.addStretch()
         self.export_notes_button = QPushButton("Export notes")
+        self.export_notes_button.setObjectName("textButton")
         self.export_notes_button.clicked.connect(self.export_notes_file)
         context.addWidget(self.export_notes_button)
         body.addWidget(self.context_nav)
@@ -294,7 +365,7 @@ class HistoryDashboard(QDialog):
         dictation_layout.setContentsMargins(0, 0, 0, 0)
         dictation_layout.setSpacing(20)
         self.capture = DictationPanel()
-        self.capture.settings_requested.connect(lambda: self.show_page(6))
+        self.capture.settings_requested.connect(lambda: self.open_voice(self.mic_choice))
         dictation_layout.addWidget(self.capture)
         columns = QHBoxLayout()
         columns.setContentsMargins(0, 0, 0, 0)
@@ -302,19 +373,13 @@ class HistoryDashboard(QDialog):
         feed = QVBoxLayout()
         feed.setSpacing(0)
         search_row = QHBoxLayout()
-        self.feed_date = QLabel()
-        self.feed_date.setObjectName("dateLabel")
-        search_row.addWidget(self.feed_date)
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Search your transcriptions")
         self.search_input.setClearButtonEnabled(True)
         self.search_input.setFixedHeight(36)
         self.search_input.hide()
         search_row.addWidget(self.search_input, 1)
-        search_row.addStretch()
-        search_button = icon_button("search", "Search transcriptions")
-        search_button.clicked.connect(self.toggle_search)
-        search_row.addWidget(search_button)
+
         self.clear_history_button = QPushButton("Clear history")
         self.clear_history_button.setObjectName("textButton")
         self.clear_history_button.clicked.connect(self.clear_history)
@@ -322,6 +387,7 @@ class HistoryDashboard(QDialog):
         feed.addLayout(search_row)
         self.items = TranscriptFeed()
         self.items.show_first_date = False
+        self.items.open_meeting.connect(lambda record: self.notetaker.open_meeting(record))
         self.items.delete_requested.connect(self.delete_transcript)
         self.search_input.textChanged.connect(self.search_history)
         feed.addWidget(self.items, 1)
@@ -345,11 +411,12 @@ class HistoryDashboard(QDialog):
         self.notetaker.delete_requested.connect(self.delete_meeting)
         self.notetaker.intro_dismissed.connect(lambda: self.settings.setValue("notetaker_intro_dismissed", True))
         self.notetaker_status = self.notetaker.status
-        self.pages.addWidget(self.notetaker)
+        self.meeting_view = workspace.meeting(self)
+        self.pages.addWidget(self.meeting_view)
 
         self.analytics_usage = {}
         self.analytics_panel = AnalyticsPanel()
-        self.pages.addWidget(self.analytics_panel)
+        self.pages.addWidget(workspace.analytics(self))
 
         # Personal dictionary
         dictionary = QWidget()
@@ -359,6 +426,7 @@ class HistoryDashboard(QDialog):
         self.dictionary_input = QLineEdit()
         self.dictionary_input.setPlaceholderText("Word or phrase")
         add_word = QPushButton("Add word")
+        add_word.setObjectName("primary")
         add_word.clicked.connect(self.add_dictionary_word)
         self.dictionary_input.returnPressed.connect(self.add_dictionary_word)
         word_row.addWidget(self.dictionary_input, 1)
@@ -370,7 +438,9 @@ class HistoryDashboard(QDialog):
         remove_word = QPushButton("Remove selected")
         remove_word.clicked.connect(self.remove_dictionary_word)
         dictionary_layout.addWidget(remove_word, 0, Qt.AlignmentFlag.AlignRight)
-        dictionary_layout.addWidget(QLabel("Vocabulary corrections"))
+        corrections = QLabel("Vocabulary corrections")
+        corrections.setObjectName("sectionTitle")
+        dictionary_layout.addWidget(corrections)
         correction_hint = QLabel("Replace a misheard word or phrase in new dictations. Works with both engines; meeting timestamps stay unchanged.")
         correction_hint.setObjectName("muted")
         correction_hint.setWordWrap(True)
@@ -388,6 +458,7 @@ class HistoryDashboard(QDialog):
         self.correction_written = QLineEdit()
         self.correction_written.setPlaceholderText("Write as, e.g. Neyra")
         save_correction = QPushButton("Save correction")
+        save_correction.setObjectName("primary")
         save_correction.clicked.connect(self.save_correction)
         self.correction_written.returnPressed.connect(self.save_correction)
         correction_row.addWidget(self.correction_heard, 1)
@@ -399,7 +470,7 @@ class HistoryDashboard(QDialog):
         dictionary_layout.addWidget(remove_correction, 0, Qt.AlignmentFlag.AlignRight)
         self.corrections_table.itemSelectionChanged.connect(self.select_correction)
         self.refresh_corrections()
-        self.pages.addWidget(dictionary)
+        self.pages.addWidget(workspace.dictionary(self, dictionary))
 
         # Spoken snippets
         snippets_page = QWidget()
@@ -419,6 +490,7 @@ class HistoryDashboard(QDialog):
         self.snippet_text = QLineEdit()
         self.snippet_text.setPlaceholderText("Text to insert")
         add_snippet = QPushButton("Add snippet")
+        add_snippet.setObjectName("primary")
         add_snippet.clicked.connect(self.add_snippet)
         snippet_row.addWidget(self.snippet_trigger)
         snippet_row.addWidget(self.snippet_text, 1)
@@ -428,37 +500,36 @@ class HistoryDashboard(QDialog):
         remove_snippet.clicked.connect(self.remove_snippet)
         snippets_layout.addWidget(remove_snippet, 0, Qt.AlignmentFlag.AlignRight)
         self.refresh_snippets()
-        self.pages.addWidget(snippets_page)
+        self.snippet_view = workspace.snippets(self, snippets_page)
+        self.pages.addWidget(self.snippet_view)
 
         # Output style
-        style = QWidget()
-        style_layout = QVBoxLayout(style)
-        style_layout.addWidget(QLabel("Choose how dictated text is formatted."))
         self.style_choice = DashboardComboBox()
         self.style_choice.addItems(["Natural", "Clean up speech", "Formal"])
         self.style_choice.setCurrentText(self.settings.value("style", "Clean up speech"))
         self.style_choice.currentTextChanged.connect(lambda value: self.settings.setValue("style", value))
-        style_layout.addWidget(self.style_choice)
-        style_layout.addWidget(QLabel("Cleanup is local and rule-based. No cloud rewrite is used."))
-        style_layout.addStretch()
-        self.pages.addWidget(style)
-        self.pages.addWidget(self.create_settings_page())
+        self.pages.addWidget(workspace.formatting(self))
+        self.voice_view = workspace.voice(self, self.create_settings_page())
+        self.pages.addWidget(self.voice_view)
         self.reminders = RemindersPanel()
         self.pages.addWidget(self.reminders)
         self.assistant_panel = AssistantPanel()
-        self.pages.addWidget(self.assistant_panel)
+        self.assistant_view = workspace.assistant(self)
+        self.pages.addWidget(self.assistant_view)
         self.home_reminders = []
         self.home = HomePanel(self.capture)
         self.pages.addWidget(self.home)
         self.home.navigate.connect(self.show_page)
+        self.capture.search.clicked.connect(self.search_notes)
         self.home.remind.connect(self.speak_home_reminder)
         self.home.meeting.connect(self.start_home_meeting)
         self.home.ask_notes.connect(self.open_note_question)
         self.reminders.records_changed.connect(self.refresh_home)
         self.shortcut_panel = ShortcutsPanel(self.settings)
-        self.pages.addWidget(self.shortcut_panel)
+        self.pages.addWidget(workspace.shortcuts(self))
         self.data_panel = DataPanel()
-        self.pages.addWidget(self.data_panel)
+        self.pages.addWidget(workspace.data(self))
+        self.pages.addWidget(workspace.settings(self))
         self.data_panel.export_requested.connect(self.export_notes_file)
         self.data_panel.backup_requested.connect(self.backup_file)
         self.data_panel.restore_requested.connect(self.restore_file)
@@ -467,7 +538,7 @@ class HistoryDashboard(QDialog):
         self.refresh_notes_state()
         self.set_shortcut_hints(self.shortcuts)
         self.show_page(9)
-        self.capture.record_button.setFocus()
+        self.capture.record_button.setFocus(Qt.FocusReason.OtherFocusReason)
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
         for field in self.findChildren(QLineEdit):
@@ -502,6 +573,11 @@ class HistoryDashboard(QDialog):
             box.addWidget(note)
             layout.addWidget(frame)
             return box
+
+        updates = card("Updates", f"Current version: {__version__}")
+        self.check_updates_button = QPushButton("Check for updates")
+        self.check_updates_button.clicked.connect(self.update_check_requested.emit)
+        updates.addWidget(self.check_updates_button, 0, Qt.AlignmentFlag.AlignLeft)
 
         companion = card("Android companion", "Pair your phone to capture notes, talk to Neyra, and keep reminders with you on your local network.")
         companion_button = QPushButton("Open Android companion")
@@ -730,28 +806,84 @@ class HistoryDashboard(QDialog):
 
     def show_page(self, index):
         self.pages.setCurrentIndex(index)
-        self.heading.setVisible(index != 1)
-        self.heading.setText(("Notes", "Meeting notes", "Analytics", "Dictionary", "Snippets", "Formatting", "Voice settings", "Reminders", "Assistant", "Home", "Shortcuts", "Data & backup")[index])
-        group = 0 if index in (0, 1) else 6 if index in (3, 4, 5, 6, 10, 11) else index
+        from .workspace_ui import Overview
+        current = self.pages.currentWidget()
+        if isinstance(current, Overview):
+            current.setCurrentIndex(0)
+        if index == 1 and (self.notetaker.state != "idle" or not self.notetaker.retry_button.isHidden()):
+            self.meeting_view.open()
+        self.heading.setVisible(index != 9)
+        title = ("Notes", "Meeting notes", "Analytics", "Dictionary", "Snippets", "Formatting",
+                 "Voice", "Reminders", "Assistant", "Home", "Shortcuts", "Data & backup", "Settings")[index]
+        self.heading.setText(title)
+        group = 0 if index in (0, 1) else 6 if index in (3, 4, 5, 6, 10, 11, 12) else index
+        from .themes import color
         for i, button in self.nav_buttons.items():
             button.setChecked(i == group)
-        self.context_nav.setVisible(group in (0, 6))
-        self.export_notes_button.setVisible(group == 0)
-        for page, button in self.context_buttons.items():
-            button.setVisible((page in (0, 1)) if group == 0 else page in (3, 4, 5, 6, 10, 11))
-            button.setChecked(page == index)
+            button.setIcon(icon(button.property("neyra_icon"), color=color("#005bbc") if i == group else None))
+        self.breadcrumb.setVisible(group == 6 and index != 12)
+        self.breadcrumb.setText("Settings    ›    " + title.replace("&", "&&"))
+        self.context_nav.setVisible(index == 0)
+        self.note_search.setVisible(index == 0)
+        self.new_note.setVisible(index == 0)
+        self.add_snippet_button.setVisible(index == 4)
+        self.assistant_tools.setVisible(index == 8)
+        if index == 0:
+            self.filter_notes(0)
         if index == 9:
             self.refresh_home()
         elif index == 2:
             self.refresh_analytics()
 
-    def open_note_question(self):
+    def open_voice(self, field=None):
+        self.show_page(6)
+        self.voice_view.open(field)
+        scroll = self.voice_view.back.findChild(QScrollArea)
+        if field is None:
+            scroll.verticalScrollBar().setValue(0)
+        else:
+            scroll.ensureWidgetVisible(field)
+
+    def filter_notes(self, index):
+        if index == 1:
+            self.show_page(1)
+            return
+        self.all_notes = index == 0
+        for i, button in self.context_buttons.items():
+            button.setChecked(i == index)
+        meetings = self.meeting_records if self.all_notes else []
+        if self.items.meetings is not meetings:
+            self.items.meetings = meetings
+            self.items.refresh(self.records)
+        self.clear_history_button.setVisible(not self.all_notes)
+
+    def search_notes(self):
+        self.show_page(0)
+        self.search_input.show()
+        self.search_input.setFocus()
+
+    def new_dictation(self):
+        self.show_page(9)
+        if self.capture.session_state in ("idle", "error"):
+            self.capture.record_button.click()
+
+    def open_assistant(self, tab):
         self.show_page(8)
-        self.assistant_panel.tabs.setCurrentIndex(2)
+        self.assistant_view.open()
+        self.assistant_panel.tabs.setCurrentIndex(tab)
+
+    def open_note_question(self):
+        self.open_assistant(2)
         self.assistant_panel.question.setFocus()
+
+    def new_reminder(self):
+        self.show_page(7)
+        self.reminders.form.show()
+        self.reminders.command.setFocus()
 
     def speak_home_reminder(self):
         self.show_page(7)
+        self.reminders.form.show()
         self.reminders.speak_requested.emit()
 
     def start_home_meeting(self):
@@ -762,6 +894,8 @@ class HistoryDashboard(QDialog):
         if reminders is not None:
             self.home_reminders = list(reminders)
         self.home.refresh(self.records, self.meeting_records, self.home_reminders)
+        if self.pages.currentIndex() == 2:
+            self.refresh_analytics()
 
     def set_shortcut_hints(self, bindings):
         self.shortcuts = dict(bindings)
@@ -771,7 +905,6 @@ class HistoryDashboard(QDialog):
         self.capture.shortcut_hint = "Record here, or dictate into another app."
         if self.capture.session_state == "idle":
             self.capture.detail.setText(self.capture.shortcut_hint)
-        self.items.refresh(self.records)
         self.reminders.shortcut_hint.setText('Say "remind me in an hour to take out the garbage", or type it below.')
         self.assistant_panel.command_hint.setText('Speak naturally with local Needle 3 tools. Try "summarize selected text" or "daily briefing".')
         self.assistant_panel.selection_hint.setText('Ask the assistant to explain, summarize, or translate selected text. You can also paste below.')
@@ -845,7 +978,6 @@ class HistoryDashboard(QDialog):
         super().resizeEvent(event)
 
     def search_history(self, text):
-        self.feed_date.setVisible(not text.strip())
         self.items.refresh(query=text)
 
     def begin_window_drag(self, event):
@@ -896,7 +1028,7 @@ class HistoryDashboard(QDialog):
             text.addWidget(hint)
             row.addLayout(text, 1)
             key = QLabel(shortcut_label(self.shortcuts, action))
-            key.setStyleSheet("background: #dee2ed; color: #263256; border-radius: 6px; padding: 6px 9px; font-size: 12px;")
+            key.setObjectName("keycap")
             row.addWidget(key)
             shortcuts.addLayout(row)
         body.addWidget(card)
@@ -987,6 +1119,9 @@ class HistoryDashboard(QDialog):
 
     def save_meetings(self):
         self.settings.setValue("meetings", json.dumps(self.meeting_records))
+        if self.all_notes:
+            self.items.meetings = self.meeting_records
+            self.items.refresh(self.records)
         self.refresh_home()
 
     def add_meeting(self, text, metadata=None):
@@ -994,35 +1129,37 @@ class HistoryDashboard(QDialog):
         record.update(text=text, time=datetime.now().isoformat(timespec="seconds"))
         self.meeting_records.append(record)
         self.meeting_records = self.meeting_records[-100:]
-        self.settings.setValue("meetings", json.dumps(self.meeting_records))
         self.notetaker.records = self.meeting_records
         self.notetaker.refresh()
-        self.refresh_home()
+        self.save_meetings()
 
     def delete_meeting(self, record):
         self.meeting_records.remove(record)
-        self.settings.setValue("meetings", json.dumps(self.meeting_records))
         self.notetaker.refresh()
-        self.refresh_home()
+        self.save_meetings()
 
     def set_meeting_state(self, state, message=None):
         self.notetaker.set_state(state, message)
+        self.meeting_view.back_button.setVisible(state == "idle")
+        self.meeting_view.open()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         from .themes import color
         painter.setPen(QPen(QColor(color("#dde0e7")), 1))
-        painter.setBrush(QColor(color("#f5f6f9")))
-        radius = 0 if self.isMaximized() else 10
+        painter.setBrush(QColor(color("#f2f4fb")))
+        radius = 0 if self.isMaximized() else 16
         painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), radius, radius)
 
     def refresh_analytics(self):
         self.analytics_panel.refresh(self.records, self.meeting_records, self.analytics_usage)
+        self.metrics[0].setText(str(len(self.records) + len(self.meeting_records)))
+        self.metrics[1].setText(self.analytics_panel.values["duration"].text())
+        self.metrics[2].setText(self.analytics_panel.values["words"].text())
+        self.activity.refresh(self.records + self.meeting_records)
 
     def refresh_notes_state(self):
-        date = datetime.fromisoformat(self.records[-1]["time"]) if self.records else datetime.now()
-        self.feed_date.setText(date.strftime("%B %d, %Y").upper())
         self.clear_history_button.setEnabled(bool(self.records))
         self.refresh_analytics()
         self.refresh_home()
@@ -1096,6 +1233,9 @@ class HistoryDashboard(QDialog):
             self.snippets_table.setItem(row, 0, QTableWidgetItem(trigger))
             self.snippets_table.setItem(row, 1, QTableWidgetItem(replacement))
 
+        if hasattr(self, "snippet_view"):
+            self.snippet_view.refresh_rows()
+
     def add_snippet(self):
         trigger, replacement = self.snippet_trigger.text().strip(), self.snippet_text.text().strip()
         if trigger and replacement:
@@ -1159,6 +1299,7 @@ class Assistant(QObject):
         self._meeting_audio = None
         self._meeting_capture_warnings = []
         self.history = HistoryDashboard()
+        self.history.update_check_requested.connect(lambda: self.check_for_updates(manual=True))
         self.companion = CompanionController(self)
         self.history.companion_requested.connect(self.companion.show)
         self.history.home.companion.connect(self.companion.show)
@@ -1182,6 +1323,7 @@ class Assistant(QObject):
         self.history.refresh_mics_button.clicked.connect(self.refresh_microphones)
         self.history.mic_choice.currentIndexChanged.connect(self.stop_microphone_test)
         self.history.pages.currentChanged.connect(self.stop_microphone_test)
+        self.history.voice_view.currentChanged.connect(self.stop_microphone_test)
         self.history.retry_model_button.clicked.connect(self.prepare_selected_engine)
         self.history.closed.connect(self.dashboard_closed)
         self.history.history_cleared.connect(self.clear_last_transcript)
@@ -1320,6 +1462,7 @@ class Assistant(QObject):
     def prepare_selected_engine(self, *_):
         if self.history.engine_choice.currentData() == "whistle":
             self.engine.prepare_whistle()
+            self.engine.release_voz()
         else:
             self.engine.prepare_voz()
 
@@ -1642,7 +1785,7 @@ class Assistant(QObject):
 
     @Slot(float)
     def set_level(self, value):
-        self.overlay.level = value
+        self.overlay.set_level(value)
         if self.recording or self.notetaker_active or self.mic_test:
             self.history.input_meter.set_level(value)
         if self.recording:

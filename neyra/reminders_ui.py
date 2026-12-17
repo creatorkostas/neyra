@@ -2,10 +2,11 @@
 from datetime import datetime
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
+    QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
 )
-from .ui import THEME, icon
+from .ui import icon, icon_button
+from .themes import stylesheet
 
 
 def due_label(timestamp):
@@ -25,7 +26,25 @@ class RemindersPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
-        card = QFrame()
+        self.filters = []
+        self.completed = False
+        bar = QHBoxLayout()
+        for title in ("Upcoming", "Completed"):
+            button = QPushButton(title)
+            button.setObjectName("segment")
+            button.setCheckable(True)
+            button.clicked.connect(lambda _=False, done=title == "Completed": self.filter(done))
+            self.filters.append(button)
+            bar.addWidget(button)
+        bar.addStretch()
+        add = icon_button("plus", "Add reminder")
+        add.setObjectName("round")
+        add.setFixedSize(42, 42)
+        add.clicked.connect(self.show_form)
+        bar.addWidget(add)
+        layout.addLayout(bar)
+        card = self.form = QFrame()
+        card.hide()
         card.setObjectName("settingsCard")
         box = QVBoxLayout(card)
         box.setContentsMargins(22, 18, 22, 18)
@@ -65,19 +84,35 @@ class RemindersPanel(QWidget):
         note.setWordWrap(True)
         box.addWidget(note)
         layout.addWidget(card)
-        self.count = QLabel("No upcoming reminders")
+        self.count = QLabel("No upcoming reminders", self)
         self.count.setObjectName("sectionTitle")
-        layout.addWidget(self.count)
+        self.count.hide()
         self.feed = QScrollArea()
         self.feed.setWidgetResizable(True)
         self.feed.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self.feed, 1)
         self.refresh([])
 
+    def show_form(self):
+        self.form.setVisible(self.form.isHidden())
+        if self.form.isVisible():
+            self.command.setFocus()
+
+    def filter(self, completed):
+        self.completed = completed
+        for index, button in enumerate(self.filters):
+            button.setChecked(index == completed)
+        for widget, done in self.groups:
+            widget.setVisible(done == completed)
+        self.empty.setVisible(not any(done == completed for _, done in self.groups))
+        self.empty.setText("No completed reminders." if completed else "No upcoming reminders.")
+
     def submit(self):
         self.command_submitted.emit(self.command.text())
 
     def set_capture_state(self, recording, busy):
+        if recording:
+            self.form.show()
         self.speak_button.setText("Stop and set reminder" if recording else "Speak a reminder")
         self.speak_button.setEnabled(recording or not busy)
         self.command.setEnabled(not busy)
@@ -92,24 +127,33 @@ class RemindersPanel(QWidget):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-        if not records:
-            empty = QLabel("Your reminders will appear here, with their scheduled times.")
-            empty.setObjectName("muted")
-            empty.setWordWrap(True)
-            layout.addWidget(empty)
+        self.groups = []
+        self.empty = QLabel()
+        self.empty.setObjectName("muted")
+        layout.addWidget(self.empty)
         for title, group in (("Upcoming", pending), ("Recent reminders", fired), ("Done", done)):
             if not group:
                 continue
             section = QLabel(title)
             section.setObjectName("muted")
             layout.addWidget(section)
+            self.groups.append((section, title == "Done"))
             for record in group:
                 row = QFrame()
                 row.setObjectName("settingsCard")
                 cells = QHBoxLayout(row)
                 cells.setContentsMargins(18, 14, 14, 14)
+                done = record["status"] == "done"
+                self.groups.append((row, done))
+                check = QCheckBox()
+                check.setAccessibleName("Complete " + record["text"])
+                check.setChecked(done)
+                check.setEnabled(not done)
+                check.clicked.connect(lambda _=False, identity=record["id"]: self.done_requested.emit(identity))
+                cells.addWidget(check)
                 text = QVBoxLayout()
                 task = QLabel(record["text"])
+                task.setObjectName("rowTitle")
                 task.setTextFormat(Qt.TextFormat.PlainText)
                 task.setWordWrap(True)
                 task.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -125,7 +169,7 @@ class RemindersPanel(QWidget):
                 text.addWidget(when)
                 cells.addLayout(text, 1)
                 if record["status"] != "done":
-                    actions = QPushButton("Actions")
+                    actions = icon_button("more", "Reminder actions")
                     actions.setAccessibleName(f"Actions for reminder: {record['text']}")
                     actions.setAutoDefault(False)
                     menu = QMenu(actions)
@@ -151,6 +195,7 @@ class RemindersPanel(QWidget):
         if old:
             old.deleteLater()
         self.feed.verticalScrollBar().setValue(scroll)
+        self.filter(self.completed)
         self.records_changed.emit(records)
 
 
@@ -163,7 +208,7 @@ class ReminderAlert(QDialog):
         self.setWindowIcon(icon("reminders"))
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setStyleSheet(THEME)
+        self.setStyleSheet(stylesheet())
         self.setMinimumWidth(360)
         self.setMaximumWidth(560)
         box = QVBoxLayout(self)

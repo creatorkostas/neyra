@@ -1,8 +1,9 @@
 """The personal workspace overview. Recording and navigation stay with the owner."""
 from datetime import datetime
 import textwrap
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QScrollArea, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushButton
+from PySide6.QtCore import Qt, Signal, QSize
+from .ui import icon
+from PySide6.QtWidgets import QScrollArea, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushButton, QToolButton, QSizePolicy
 
 
 class HomePanel(QScrollArea):
@@ -19,50 +20,72 @@ class HomePanel(QScrollArea):
         content = QWidget()
         self.setWidget(content)
         box = QVBoxLayout(content)
-        box.setContentsMargins(0, 0, 8, 0)
-        box.setSpacing(18)
-        intro = QLabel("Capture a thought. Remember what matters.")
-        intro.setObjectName("workspaceTitle")
-        intro.setWordWrap(True)
-        box.addWidget(intro)
+        box.setContentsMargins(0, 0, 4, 0)
+        box.setSpacing(10)
+        self.capture = capture
         box.addWidget(capture)
-        actions = QHBoxLayout()
-        for title, signal in (("Speak a reminder", self.remind), ("Ask my notes", self.ask_notes),
-                              ("Start a meeting", self.meeting), ("Android companion", self.companion)):
-            button = QPushButton(title)
-            button.clicked.connect(signal.emit)
-            actions.addWidget(button)
-        box.addLayout(actions)
-        columns = QHBoxLayout()
-        columns.setSpacing(18)
-        self.note_labels = []
-        self.reminder_labels = []
+        for title, symbol, page in (("New meeting", "calendar", 1), ("Reminder", "reminders", 7),
+                                    ("Ask my notes", "assistant", 8)):
+            button = QToolButton()
+            button.setText(title)
+            button.setProperty("neyra_icon", symbol)
+            button.setIcon(icon(symbol, 28))
+            if page == 8:
+                button.clicked.connect(self.ask_notes.emit)
+            else:
+                button.clicked.connect(lambda _=False, i=page: self.navigate.emit(i))
+            capture.actions.addWidget(button, 1)
+        for i in range(capture.actions.count()):
+            tile = capture.actions.itemAt(i).widget()
+            tile.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            tile.setIconSize(QSize(28, 28))
+            tile.setFixedHeight(106)
+            tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            tile.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.note_labels, self.reminder_labels = [], []
+        self.timestamps = {}
+        self.rows = {}
         for title, destination, labels in (("Recent notes", 0, self.note_labels),
                                            ("Coming up", 7, self.reminder_labels)):
-            card = QFrame()
-            card.setObjectName("homeCard")
-            layout = QVBoxLayout(card)
-            layout.setContentsMargins(20, 18, 20, 18)
             header = QHBoxLayout()
             heading = QLabel(title)
             heading.setObjectName("sectionTitle")
             header.addWidget(heading, 1)
-            button = QPushButton("View all")
+            button = QPushButton("See all")
             button.setObjectName("textButton")
-            button.setAccessibleName(f"View all {title.lower()}")
+            button.setAccessibleName(f"See all {title.lower()}")
             button.clicked.connect(lambda _=False, page=destination: self.navigate.emit(page))
             header.addWidget(button)
-            layout.addLayout(header)
-            for _ in range(3):
+            box.addLayout(header)
+            card = QFrame()
+            card.setObjectName("homeCard")
+            layout = QVBoxLayout(card)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(0)
+            for i in range(3):
+                row = QWidget()
+                line = QHBoxLayout(row)
+                line.setContentsMargins(20, 15, 16, 15)
+                line.setSpacing(16)
+                mark = QLabel()
+                mark.setProperty("symbol", "notes" if destination == 0 else "reminders")
+                line.addWidget(mark)
+                text = QVBoxLayout()
+                text.setSpacing(3)
                 label = QLabel()
                 label.setTextFormat(Qt.TextFormat.PlainText)
                 label.setWordWrap(True)
                 label.setObjectName("homeEntry")
-                layout.addWidget(label)
+                text.addWidget(label)
+                stamp = QLabel()
+                stamp.setObjectName("muted")
+                text.addWidget(stamp)
+                line.addLayout(text, 1)
+                self.timestamps[label] = stamp
+                self.rows[label] = row
+                layout.addWidget(row)
                 labels.append(label)
-            layout.addStretch()
-            columns.addWidget(card, 1)
-        box.addLayout(columns)
+            box.addWidget(card)
         local = QLabel("Your voice stays on this PC. You choose what to share with ChatGPT.")
         local.setObjectName("muted")
         local.setWordWrap(True)
@@ -70,6 +93,8 @@ class HomePanel(QScrollArea):
         box.addStretch()
 
     def refresh(self, records, meetings, reminders):
+        hour = datetime.now().hour
+        self.capture.greeting.setText("Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening")
         recent = sorted(records + meetings, key=lambda r: r["time"], reverse=True)[:3]
         upcoming = sorted((r for r in reminders if r["status"] == "pending"),
                           key=lambda r: r["due_at"])[:3]
@@ -78,7 +103,9 @@ class HomePanel(QScrollArea):
             (self.reminder_labels, upcoming, 'Try saying "remind me in an hour to stretch".', True),
         ):
             for index, label in enumerate(labels):
-                label.setVisible(index < len(entries) or index == 0)
+                stamp = self.timestamps[label]
+                stamp.setVisible(index < len(entries))
+                self.rows[label].setVisible(index < len(entries) or index == 0)
                 if index >= len(entries):
                     label.setText(empty if index == 0 else "")
                     label.setToolTip("")
@@ -87,5 +114,6 @@ class HomePanel(QScrollArea):
                 when = (datetime.fromtimestamp(entry["due_at"]) if reminder
                         else datetime.fromisoformat(entry["time"]))
                 title = entry.get("title") or entry["text"]
-                label.setText(when.strftime("%d %b · %H:%M") + "\n" + textwrap.shorten(title, 100, placeholder="…"))
+                stamp.setText(when.strftime("%d %b · %H:%M"))
+                label.setText(textwrap.shorten(title, 100, placeholder="…"))
                 label.setToolTip(title[:1000])

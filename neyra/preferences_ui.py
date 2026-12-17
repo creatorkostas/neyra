@@ -129,10 +129,11 @@ class ProviderPanel(QWidget):
 
     def __init__(self, settings):
         super().__init__()
-        from PySide6.QtWidgets import QComboBox, QFormLayout
+        from PySide6.QtWidgets import QFormLayout
+        from .ui import DashboardComboBox
         self.settings = settings
         form = QFormLayout(self)
-        self.provider = QComboBox()
+        self.provider = DashboardComboBox()
         for label, value in [('ChatGPT', 'chatgpt'), ('Local model server', 'local'), ('OpenCode API', 'opencode_api'), ('OpenCode CLI', 'opencode_cli'), ('No assistant (local tools only)', 'none')]:
             self.provider.addItem(label, value)
         self.url = QLineEdit()

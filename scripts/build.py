@@ -51,6 +51,7 @@ def main():
     name = "Neyra.exe" if is_win else "Neyra"
     command = [sys.executable, "-m", "nuitka",
         "--standalone" if args.standalone else "--onefile",
+        "--low-memory",
         "--enable-plugin=pyside6",
         "--include-package=piper",
         "--include-package-data=piper",

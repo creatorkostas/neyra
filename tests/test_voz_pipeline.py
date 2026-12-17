@@ -67,6 +67,8 @@ class DecoderBatchTests(unittest.TestCase):
             second = relaxed_decoder(root, cache)
             self.assertEqual(first, second)
             self.assertFalse(stale.exists())
+            with patch.dict('sys.modules', {'onnx': None}):  # a cached build must not import onnx
+                self.assertEqual(relaxed_decoder(root, cache), first)
 
     def test_dynamic_model_is_left_alone(self):
         with tempfile.TemporaryDirectory() as directory:

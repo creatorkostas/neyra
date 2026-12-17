@@ -32,7 +32,7 @@ uv run python -m neyra.main
 
 This uses the Python 3.12 version specified in `.python-version`.
 
-In **Voice settings**, choose **Whistle** for live text or **Voz** for a final transcript after recording stops. Selecting an engine loads its model in the background. Voz downloads about 1.2 GB on first use and caches the files locally. Its loaded model uses about 1.2 GB of RAM and at most four inference threads. Neyra keeps loaded models in memory until you quit.
+In **Voice settings**, choose **Whistle** for live text or **Voz** for a final transcript after recording stops. Selecting an engine loads its model in the background. Voz downloads about 1.2 GB on first use and caches the files locally. On a GPU its weights live in about 1.2 GB of video memory and it stays loaded while selected; on Windows, Neyra then drops its leftover loading buffers from physical RAM, although about 1.5 GB stays reserved (commit) until Voz unloads. On the CPU it uses 2–3 GB of RAM and at most four inference threads, unloads after five idle minutes, and reloads when you start recording. Switching to Whistle unloads Voz.
 
 The Home capture bar shows model loading and transcription status. Voz uses Python and ONNX Runtime, runs the encoder on the GPU through WebGPU (or CoreML on macOS), and needs no Node.js installation. Model weights download on first use. See [providers and Python Voz](docs/providers-and-python-voz.md) for setup, measured results, and current validation limits.
 

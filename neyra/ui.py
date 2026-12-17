@@ -8,13 +8,20 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QWidget, QScrollArea, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QFrame, QMenu, QComboBox, QListView, QLineEdit,
-    QDialog, QMessageBox, QTextEdit, QTabWidget, QCheckBox, QTableWidget,
+    QSizePolicy, QToolButton, QDialog, QMessageBox, QTextEdit, QTabWidget, QCheckBox, QTableWidget,
     QTableWidgetItem, QAbstractItemView, QHeaderView, QProgressBar,
 )
+from .themes import THEME, color as theme_color
 from .text_tools import meeting_brief
 from .meeting import meeting_transcript, timestamp, speaker_label
 
 PATHS = {
+    "check": '<path d="m3 13 5 5L21 5"/>',
+    "plus": '<path d="M4 12h16M12 4v16"/>',
+    "forward": '<path d="m9 5 7 7-7 7"/>',
+    "send": '<path d="M4 12 20 4l-7 17-2-8zM11 13l9-9"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
+    "phone": '<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/>',
     "home": '<path d="m3 10 9-7 9 7v11H3zM9 21v-8h6v8"/>',
     "notes": '<path d="M5 3h14v18H5zM9 8h6M9 12h6M9 16h4"/>',
     "brand": '<path d="M3 9v6M7.5 4v16M12 7v10M16.5 2v20M21 10v4"/>',
@@ -43,7 +50,6 @@ PATHS = {
 
 def icon(name, size=20, color=None):
     if color is None:
-        from .themes import color as theme_color
         color = theme_color("#1b233c")
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g fill="none" stroke="{color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{PATHS[name]}</g></svg>'
     pixmap = QPixmap(size * 2, size * 2)
@@ -87,100 +93,6 @@ def icon_button(name, tooltip, parent=None):
     return button
 
 
-THEME = """
-QDialog { background: #f5f6f9; color: #171c2d; font-family: 'Segoe UI'; font-size: 14px; }
-QDialog#dashboard { background: transparent; }
-QWidget { color: #171c2d; font-family: 'Segoe UI'; font-size: 14px; }
-QLabel { background: transparent; border: none; }
-QFrame#surface { background: #ffffff; border: 1px solid #dde0e7; border-radius: 10px; }
-QFrame#sidebar, QWidget#windowBar { background: transparent; border: none; }
-QLabel#heading { font-size: 22px; font-weight: 600; }
-QLabel#brand { font-size: 25px; font-weight: 700; color: #1b233c; }
-QLabel#muted { color: #565a6a; font-size: 13px; }
-QLabel#dateLabel { color: #565a6a; font-size: 12px; letter-spacing: 1px; padding: 14px 0; }
-QPushButton { color: #171c2d; background: #ebecf0; border: 1px solid transparent; border-radius: 8px; padding: 8px 13px; }
-QPushButton:hover { background: #dde0e8; }
-QPushButton:pressed { background: #ced3e1; }
-QPushButton:disabled { color: #979087; background: #eeeff2; }
-QPushButton:focus { border-color: #365bd6; }
-QPushButton#nav { background: transparent; text-align: center; padding: 8px 10px; }
-QPushButton#nav:checked, QPushButton#nav:hover { background: #dee2ed; }
-QPushButton#primary { background: #365bd6; color: white; }
-QPushButton#primary:hover { background: #2949ba; }
-QPushButton#primary:pressed { background: #203b97; }
-QPushButton#primary:disabled { color: #646878; background: #e3e5eb; }
-QPushButton#iconButton { background: transparent; padding: 4px; border-radius: 5px; }
-QPushButton#iconButton:hover { background: #e7e9ee; }
-QPushButton::menu-indicator { image: none; width: 0; }
-QFrame#summaryCard, QFrame#promoCard { background: #f3f4f7; border: 1px solid #dde0e7; border-radius: 10px; }
-QFrame#promoCard { background: #fffdf9; border-radius: 12px; }
-QFrame#transcriptRow { background: transparent; border: none; border-bottom: 1px solid #dde0e7; }
-QFrame#transcriptRow:hover { background: #f1f2f6; }
-QFrame#divider { background: #dde0e7; border: none; }
-QFrame#meetingOverview, QFrame#meetingCard, QFrame#meetingEmpty { background: #f3f4f7; border: none; border-radius: 16px; }
-QFrame#meetingIntro { background: #f0f2f7; border: 1px solid #bcc4d9; border-radius: 12px; }
-QPushButton#meetingStart { background: #dee2ed; color: #19223d; padding: 9px 14px; }
-QPushButton#meetingStart:hover { background: #c5cbde; }
-QPushButton#meetingStart:disabled { background: #ede9e2; color: #888078; }
-QPushButton#textButton { background: transparent; padding: 7px; }
-QTabWidget::pane { border: 1px solid #dde0e7; border-radius: 8px; background: white; }
-QTabBar::tab { background: transparent; padding: 10px 16px; border-bottom: 2px solid transparent; }
-QTabBar::tab:selected { border-bottom-color: #365bd6; }
-QTabBar::tab:focus { background: #dee2ed; }
-QScrollArea, QScrollArea > QWidget > QWidget, QStackedWidget { background: transparent; border: none; }
-QScrollBar:vertical { width: 7px; background: transparent; margin: 2px; }
-QScrollBar::handle:vertical { background: #d8d3cb; border-radius: 3px; min-height: 35px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QLineEdit, QTextEdit, QComboBox { background: white; color: #171c2d; border: 1px solid #d3d6e0; border-radius: 8px; padding: 10px; selection-background-color: #ccd2e4; selection-color: #171c2d; }
-QLineEdit:focus, QTextEdit:focus { border-color: #365bd6; }
-QTextEdit:read-only { background: #f6f7f9; }
-QDateTimeEdit { background: white; color: #171c2d; border: 1px solid #d3d6e0; border-radius: 8px; padding: 8px; min-height: 22px; }
-QDateTimeEdit:focus { border-color: #365bd6; }
-QDateTimeEdit { padding-right: 38px; }
-QDateTimeEdit::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 34px; border: none; background: transparent; }
-QDateTimeEdit::down-arrow { image: none; width: 0; height: 0; border: none; }
-QComboBox { padding-right: 38px; min-height: 22px; }
-QComboBox:hover { border-color: #b9b1a6; }
-QComboBox:focus, QComboBox:on { border-color: #365bd6; }
-QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 34px; border: none; background: transparent; }
-QComboBox::down-arrow { image: none; width: 0; height: 0; border: none; }
-QComboBox QAbstractItemView { background: white; color: #171c2d; border: 1px solid #d3d6e0; border-radius: 8px; padding: 5px; outline: 0; selection-background-color: #dee2ed; selection-color: #171c2d; }
-QComboBox QAbstractItemView::item { min-height: 30px; padding: 3px 8px; border: none; border-radius: 4px; }
-QListWidget, QTableWidget { background: #ffffff; color: #171c2d; border: 1px solid #eae6de; border-radius: 9px; outline: 0; }
-QListWidget::item { padding: 14px; border-bottom: 1px solid #eeeae3; }
-QListWidget::item:selected { background: #f0ece4; color: #171c2d; }
-QHeaderView::section { color: #686057; background: #eff0f4; border: 0; padding: 10px; }
-QProgressBar { background: #dbdee7; border: 0; border-radius: 3px; max-height: 6px; min-height: 6px; }
-QProgressBar::chunk { background: #365bd6; border-radius: 3px; }
-QMenu { background: white; color: #171c2d; border: 1px solid #dde0e7; padding: 5px; }
-QMenu::item { padding: 7px 18px; }
-QMenu::item:selected { background: #eeeae2; }
-QFrame#captureCard { background: #202a46; border: none; border-radius: 18px; }
-QLabel#captureTitle { color: #ffffff; font-size: 19px; font-weight: 600; }
-QLabel#captureDetail { color: #c4cce0; font-size: 12px; }
-QLabel#engineBadge { color: #263256; background: #dbdfea; border-radius: 9px; padding: 5px 10px; font-size: 12px; }
-QLabel#engineBadge[state="ready"] { color: #b9c5e9; background: #2c3248; }
-QLabel#engineBadge[state="error"] { color: #ffc3c7; background: #62363e; }
-QPushButton#recordButton { background: #365bd6; color: #ffffff; font-weight: 600; padding: 12px 22px; border-radius: 12px; }
-QPushButton#recordButton:hover { background: #2949ba; }
-QPushButton#recordButton[recording="true"] { background: #ffd0ca; color: #652b29; }
-QPushButton#recordButton:disabled { background: #4c435a; color: #b6a9c4; }
-QProgressBar#modelProgress { background: #dde0ea; min-height: 4px; max-height: 4px; }
-QProgressBar#modelProgress::chunk { background: #365bd6; }
-QFrame#settingsCard { background: #f3f4f7; border: 1px solid #dde0e7; border-radius: 14px; }
-QLabel#sectionTitle { font-size: 16px; font-weight: 600; }
-QLabel#settingStatus { color: #394464; font-size: 12px; }
-QPushButton#danger { color: #a23940; background: #faeaea; }
-QPushButton#danger:hover { background: #f5d9db; }
-QLabel#workspaceTitle { font-size: 30px; font-weight: 600; color: #19223c; }
-QFrame#homeCard { background: white; border: 1px solid #dde0e7; border-radius: 10px; }
-QLabel#homeEntry { color: #454c60; padding: 14px 0; border-bottom: 1px solid #e9eaee; }
-QCheckBox { spacing: 9px; padding: 6px 0; }
-QCheckBox::indicator { width: 17px; height: 17px; }
-"""
-
-
 class InputMeter(QWidget):
     """RMS input level in dBFS, with a short decay between audio callbacks."""
     def __init__(self, parent=None):
@@ -214,14 +126,19 @@ class InputMeter(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setPen(Qt.PenStyle.NoPen)
-        count = 36
-        width = self.width() / count
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        dark = self.property("onDark")
+        idle = QColor("#718bad" if dark else theme_color("#dde0e7"))
+        active = QColor("#6ce0ff" if dark else "#0071df")
+        count = max(12, min(96, self.width() // 7))
+        step = self.width() / count
+        lit = round(self.level * count)
+        peak = QColor("#ffb85a")
         for i in range(count):
-            color = "#4a5165" if self.property("onDark") else "#dadde4"
-            if i < round(self.level * count):
-                color = "#e6ab69" if i > 29 else "#6679b2"
-            painter.setBrush(QColor(color))
-            painter.drawRoundedRect(int(i * width), 4, max(2, int(width - 3)), self.height() - 8, 2, 2)
+            height = 5 if i >= lit else min(22, self.height() - 4)
+            bar = peak if i >= count * .85 else active
+            painter.setBrush(bar if i < lit else idle)
+            painter.drawRoundedRect(int((i + .5) * step) - 2, (self.height() - height) // 2, 4, height, 2, 2)
 
 
 class DictationPanel(QFrame):
@@ -234,40 +151,62 @@ class DictationPanel(QFrame):
         self.shortcut_hint = "Record here, or dictate into another app."
         self.session_state = "idle"
         box = QVBoxLayout(self)
-        box.setContentsMargins(24, 20, 24, 18)
-        box.setSpacing(12)
-        top = QHBoxLayout()
-        self.title = QLabel("Ready when you are")
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(6)
+        from .workspace_ui import wave
+        self.banner = QLabel()
+        self.banner.setScaledContents(True)
+        self.banner.setMinimumSize(0, 0)
+        self.banner.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.banner.setPixmap(wave())
+        self.banner.setMinimumHeight(225)
+        top = QVBoxLayout(self.banner)
+        top.setContentsMargins(4, 22, 4, 4)
+        line = QHBoxLayout()
+        self.greeting = QLabel()
+        self.greeting.setObjectName("greeting")
+        line.addWidget(self.greeting, 1)
+        self.search = icon_button("search", "Search notes")
+        line.addWidget(self.search)
+        top.addLayout(line)
+        self.title = QLabel("Ready when you are.")
         self.title.setObjectName("captureTitle")
-        top.addWidget(self.title, 1)
-        self.model_badge = QLabel("Whistle · Loading")
-        self.model_badge.setObjectName("engineBadge")
-        top.addWidget(self.model_badge)
-        box.addLayout(top)
+        top.addWidget(self.title)
         self.detail = QLabel(self.shortcut_hint)
-        self.detail.setObjectName("captureDetail")
         self.detail.setTextFormat(Qt.TextFormat.PlainText)
         self.detail.setWordWrap(True)
-        box.addWidget(self.detail)
-        row = QHBoxLayout()
-        self.record_button = QPushButton("Start dictation")
-        self.record_button.setObjectName("recordButton")
-        self.record_button.clicked.connect(self.toggle_requested.emit)
-        row.addWidget(self.record_button)
+        self.detail.setMaximumHeight(45)
+        self.detail.hide()
+        top.addWidget(self.detail)
+        top.addStretch()
         self.meter = InputMeter()
-        self.meter.setProperty("onDark", True)
-        row.addWidget(self.meter, 1)
-        self.microphone_button = QPushButton("Microphone settings")
-        self.microphone_button.setObjectName("textButton")
-        self.microphone_button.setStyleSheet("color: #c4d0f5;")
-        self.microphone_button.clicked.connect(self.settings_requested.emit)
-        row.addWidget(self.microphone_button)
-        box.addLayout(row)
+        self.meter.hide()
+        top.addWidget(self.meter)
+        box.addWidget(self.banner)
+        self.actions = QHBoxLayout()
+        self.actions.setSpacing(12)
+        self.record_button = QToolButton()
+        self.record_button.setText("Start dictation")
+        self.record_button.setObjectName("recordButton")
+        self.record_button.setIcon(icon("dictation", 28, "#ffffff"))
+        self.record_button.clicked.connect(self.toggle_requested.emit)
+        self.actions.addWidget(self.record_button, 1)
+        box.addLayout(self.actions)
+        info = QHBoxLayout()
+        self.model_badge = QLabel("Whistle · Loading")
+        self.model_badge.setObjectName("muted")
+        info.addWidget(self.model_badge)
         self.model_detail = QLabel("Loading the local model...")
-        self.model_detail.setObjectName("captureDetail")
+        self.model_detail.setObjectName("muted")
         self.model_detail.setTextFormat(Qt.TextFormat.PlainText)
         self.model_detail.setWordWrap(True)
-        box.addWidget(self.model_detail)
+        info.addWidget(self.model_detail, 1)
+        info.addStretch()
+        self.microphone_button = QPushButton("Microphone settings")
+        self.microphone_button.setObjectName("textButton")
+        self.microphone_button.clicked.connect(self.settings_requested.emit)
+        info.addWidget(self.microphone_button)
+        box.addLayout(info)
         self.progress = QProgressBar()
         self.progress.setObjectName("modelProgress")
         self.progress.setTextVisible(False)
@@ -276,6 +215,8 @@ class DictationPanel(QFrame):
 
     def set_session(self, state, message=None):
         self.session_state = state
+        self.detail.setVisible(state != "idle" or bool(message))
+        self.meter.setVisible(state == "recording")
         self.title.setText({"idle": "Ready when you are", "recording": "Listening to you",
                             "processing": "Putting your words together", "error": "Something needs attention",
                             "meeting": "Notetaker is active"}[state])
@@ -298,6 +239,8 @@ class DictationPanel(QFrame):
         names = {"idle": "Not loaded", "loading": "Loading", "downloading": "Downloading",
                  "ready": "Ready", "transcribing": "Transcribing", "error": "Needs attention"}
         self.model_badge.setText(f"{model.title()} · {names.get(state, state.title())}")
+        self.model_detail.setVisible(state != "ready")
+        self.model_badge.setToolTip(detail)
         self.model_badge.setProperty("state", state)
         self.model_badge.style().unpolish(self.model_badge)
         self.model_badge.style().polish(self.model_badge)
@@ -321,7 +264,7 @@ class DashboardComboBox(QComboBox):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor("#706875"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.setPen(QPen(QColor(theme_color("#565a6a")), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         x, y = self.width() - 19, self.height() // 2
         painter.drawLine(x - 4, y - 2, x, y + 2)
         painter.drawLine(x, y + 2, x + 4, y - 2)
@@ -350,7 +293,7 @@ class NotetakerPanel(QWidget):
         self.timer.timeout.connect(self.update_elapsed)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(24)
+        root.setSpacing(12)
         header = QHBoxLayout()
         title = QLabel("Meeting notes")
         title.setObjectName("heading")
@@ -371,7 +314,7 @@ class NotetakerPanel(QWidget):
         overview.setObjectName("meetingOverview")
         overview_box = QVBoxLayout(overview)
         overview_box.setContentsMargins(20, 16, 20, 24)
-        overview_box.setSpacing(12)
+        overview_box.setSpacing(8)
         today = QLabel("TODAY")
         today.setStyleSheet("font-size: 12px; letter-spacing: 1px;")
         overview_box.addWidget(today)
@@ -380,7 +323,7 @@ class NotetakerPanel(QWidget):
         intro_box = QHBoxLayout(self.intro)
         intro_box.setContentsMargins(16, 15, 16, 15)
         mark = QLabel()
-        mark.setPixmap(icon("dictation", 28, "#93613b").pixmap(28, 28))
+        mark.setPixmap(icon("dictation", 28, "#418bf2").pixmap(28, 28))
         intro_box.addWidget(mark)
         intro_text = QVBoxLayout()
         intro_text.addWidget(QLabel("Meet your new meeting notes"))
@@ -401,12 +344,12 @@ class NotetakerPanel(QWidget):
         overview_box.addWidget(self.intro)
         self.capture_icon = QLabel()
         self.capture_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.capture_icon.setPixmap(icon("calendar", 25, "#827c73").pixmap(25, 25))
-        overview_box.addSpacing(10)
+        self.capture_icon.setPixmap(icon("calendar", 25, "#418bf2").pixmap(25, 25))
+        overview_box.addSpacing(2)
         overview_box.addWidget(self.capture_icon)
         self.capture_title = QLabel("Ready for your next meeting")
         self.capture_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.capture_title.setStyleSheet("font-size: 18px; color: #68635d;")
+        self.capture_title.setObjectName("sectionTitle")
         overview_box.addWidget(self.capture_title)
         self.status = QLabel("Start Notetaker to capture microphone and computer audio.")
         self.status.setObjectName("muted")
@@ -459,7 +402,7 @@ class NotetakerPanel(QWidget):
 
         tabs = QHBoxLayout()
         tab = QLabel("Past notes")
-        tab.setStyleSheet("padding: 10px 0; border-bottom: 2px solid #252323;")
+        tab.setObjectName("pastNotes")
         tabs.addWidget(tab)
         self.count = QLabel()
         self.count.setObjectName("muted")
@@ -552,7 +495,7 @@ class NotetakerPanel(QWidget):
             row = QHBoxLayout(card)
             row.setContentsMargins(18, 16, 16, 16)
             mark = QLabel()
-            mark.setPixmap(icon("dictionary", 22, "#827c73").pixmap(22, 22))
+            mark.setPixmap(icon("dictionary", 22, "#418bf2").pixmap(22, 22))
             row.addWidget(mark)
             text = QVBoxLayout()
             stamp = datetime.fromisoformat(record["time"])
@@ -594,10 +537,10 @@ class NotetakerPanel(QWidget):
             row = QHBoxLayout(empty)
             row.setContentsMargins(18, 18, 18, 18)
             mark = QLabel()
-            mark.setPixmap(icon("dictionary", 22, "#827c73").pixmap(22, 22))
+            mark.setPixmap(icon("dictionary", 22, "#418bf2").pixmap(22, 22))
             row.addWidget(mark)
             text = QLabel("No matching meetings" if query else "Your meetings will appear here")
-            text.setStyleSheet("color: #6c665f;")
+            text.setObjectName("muted")
             row.addWidget(text, 1)
             box.addWidget(empty)
         box.addStretch()
@@ -676,6 +619,8 @@ class NotetakerPanel(QWidget):
 
 
 class TranscriptFeed(QScrollArea):
+    PAGE = 50  # rows built at once; search still covers every note
+    open_meeting = Signal(object)
     delete_requested = Signal(object)
 
     def __init__(self):
@@ -685,55 +630,72 @@ class TranscriptFeed(QScrollArea):
         self.records = []
         self.query = ""
         self.show_first_date = True
+        self.meetings = []
+        self.limit = self.PAGE
+
+    def show_more(self):
+        self.limit += self.PAGE
+        self.refresh()
 
     def refresh(self, records=None, query=None):
         if records is not None:
             self.records = records
         if query is not None:
             self.query = query.casefold().strip()
+            self.limit = self.PAGE
         scroll = self.verticalScrollBar().value()
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        previous_day = None
+        layout.setSpacing(8)
         found = 0
-        for record in reversed(self.records):
-            if self.query and self.query not in record["text"].casefold():
+        symbols = {}
+        entries = [(record, False) for record in self.records] + [(record, True) for record in self.meetings]
+        for record, meeting in sorted(reversed(entries), key=lambda entry: entry[0]["time"], reverse=True):
+            if self.query and self.query not in (record.get("title", "") + " " + record["text"]).casefold():
                 continue
             found += 1
+            if found > self.limit:
+                continue
             stamp = datetime.fromisoformat(record["time"])
-            if stamp.date() != previous_day:
-                if previous_day is not None or self.show_first_date or self.query:
-                    date = QLabel(stamp.strftime("%B %d, %Y").upper())
-                    date.setObjectName("dateLabel")
-                    layout.addWidget(date)
-                previous_day = stamp.date()
             row = QFrame()
             row.setObjectName("transcriptRow")
             cells = QHBoxLayout(row)
-            cells.setContentsMargins(16, 18, 8, 18)
+            cells.setContentsMargins(22, 19, 18, 19)
             cells.setSpacing(15)
-            time_label = QLabel(stamp.strftime("%I:%M%p").lstrip("0").lower())
-            time_label.setObjectName("muted")
-            time_label.setFixedWidth(76)
-            cells.addWidget(time_label, 0, Qt.AlignmentFlag.AlignVCenter)
-            text = QLabel(record["text"])
+            mark = QLabel()
+            symbol = "calendar" if meeting else "notes"
+            mark.setProperty("symbol", symbol)
+            if symbol not in symbols:
+                symbols[symbol] = icon(symbol, 22).pixmap(22, 22)
+            mark.setPixmap(symbols[symbol])
+            cells.addWidget(mark)
+            lines = QVBoxLayout()
+            text = QLabel((record.get("title") or record["text"]) if meeting else record["text"])
             text.setTextFormat(Qt.TextFormat.PlainText)
             text.setWordWrap(True)
             text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            text.setStyleSheet("font-size: 15px; line-height: 1.4;")
-            cells.addWidget(text, 1)
-            copy = icon_button("copy", "Copy transcript")
-            copy.clicked.connect(lambda checked=False, value=record["text"]: QApplication.clipboard().setText(value))
-            cells.addWidget(copy)
-            more = icon_button("more", "Transcript options")
+            text.setObjectName("rowTitle")
+            lines.addWidget(text)
+            when = QLabel(stamp.strftime("%d %b  ·  %H:%M"))
+            when.setObjectName("muted")
+            lines.addWidget(when)
+            cells.addLayout(lines, 1)
+            more = icon_button("more", "Note options")
             menu = QMenu(more)
-            menu.addAction("Copy text", lambda value=record["text"]: QApplication.clipboard().setText(value))
-            menu.addAction("Delete transcript", lambda value=record: self.delete_requested.emit(value))
+            if meeting:
+                menu.addAction("Open meeting", lambda _=False, r=record: self.open_meeting.emit(r))
+            menu.addAction("Copy text", lambda _=False, value=record["text"]: QApplication.clipboard().setText(value))
+            if not meeting:
+                menu.addAction("Delete transcript", lambda _=False, value=record: self.delete_requested.emit(value))
             more.setMenu(menu)
             cells.addWidget(more)
             layout.addWidget(row)
+        if found > self.limit:
+            button = QPushButton(f"Show more ({found - self.limit} older)")
+            button.setAutoDefault(False)
+            button.clicked.connect(self.show_more)
+            layout.addWidget(button, 0, Qt.AlignmentFlag.AlignHCenter)
         if not found:
             empty = QWidget()
             box = QVBoxLayout(empty)
