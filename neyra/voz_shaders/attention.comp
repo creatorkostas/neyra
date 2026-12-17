@@ -1,0 +1,42 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// Relative-position attention for one query row (x) and head (y) per workgroup:
+// softmax(((q + u) k' + shift((q + v) P)) * scale + key_bias) * value.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint q, k, v, y, u_bias, v_bias, positions, keys; };
+const float SCALE = 0.08837890625;
+shared float score[192];
+shared float part[64];
+
+void main() {
+    uint id = gl_LocalInvocationID.x, row = gl_WorkGroupID.x, head = gl_WorkGroupID.y;
+    uint i = row % T, first = row - i, at = head * 32;
+    float best = -1e30;
+    for (uint j = id; j < T; j += 64) {
+        float sum = 0;
+        uint p = positions + head * 128 * 376 + T + j - i;
+        for (uint d = 0; d < 32; d++) {
+            vec4 query = vec4(x4[q + row * 256 + at + d]);
+            sum += dot(query + vec4(w4[u_bias + at + d]), vec4(x4[k + (first + j) * 256 + at + d]));
+            sum += dot(query + vec4(w4[v_bias + at + d]), vec4(w1[p], w1[p + 376], w1[p + 752], w1[p + 1128]));
+            p += 1504;
+        }
+        score[j] = sum * SCALE + host[keys + first + j];
+        best = max(best, score[j]);
+    }
+    part[id] = best;
+    barrier();
+    for (uint n = 0; n < 64; n++) best = max(best, part[n]);
+    barrier();
+    float sum = 0;
+    for (uint j = id; j < T; j += 64) { score[j] = exp(score[j] - best); sum += score[j]; }
+    part[id] = sum;
+    barrier();
+    sum = 0;
+    for (uint n = 0; n < 64; n++) sum += part[n];
+    if (id >= 32) return;
+    vec4 result = vec4(0);
+    for (uint j = 0; j < T; j++) result += score[j] * vec4(x4[v + (first + j) * 256 + at + id]);
+    y4[y + row * 256 + at + id] = f16vec4(result / sum);
+}
