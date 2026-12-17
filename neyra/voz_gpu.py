@@ -69,7 +69,7 @@ def layout():
 
 
 class VozGpu:
-    def __init__(self, root):
+    def __init__(self, root, any_gpu=False):
         root = Path(root)
         encoder, mel = (root / 'encoder.onnx').read_bytes(), (root / 'mel.onnx').read_bytes()
         if (hashlib.sha256(encoder).hexdigest() != ENCODER_SHA256 or hashlib.sha256(mel).hexdigest() != MEL_SHA256
@@ -77,6 +77,8 @@ class VozGpu:
             raise ValueError('The GPU runtime supports only the pinned Voz model.')
         self.device = device = vk.Device()
         try:
+            if not (device.discrete or any_gpu):
+                raise vk.VulkanError(f'{device.name} is not a discrete GPU.')
             self.name = device.name
             self.offsets = layout()
             extra = self._small_tensors(encoder, mel)

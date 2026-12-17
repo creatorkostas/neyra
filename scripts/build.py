@@ -65,6 +65,8 @@ def main():
         "--include-data-dir=packaging/licenses=licenses",
         "--include-package=needle",
         "--include-package=neyra",
+        # SPIR-V shaders of the Voz Vulkan encoder.
+        "--include-package-data=neyra",
         "--include-package-data=soundcard",
         "--output-dir=dist",
         "--assume-yes-for-downloads",

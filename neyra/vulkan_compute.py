@@ -96,12 +96,13 @@ class Buffer:
 class Device:
     """One compute queue on the best GPU that has the features the shaders need."""
 
+    handle = instance = None
+
     def __init__(self):
         try:
             self.lib = C.WinDLL('vulkan-1.dll') if sys.platform == 'win32' else C.CDLL('libvulkan.so.1')
         except OSError as error:
             raise VulkanError('The Vulkan loader is not installed.') from error
-        self.instance = self.handle = None
         self.owned = []  # (destroy function, handle), destroyed in reverse order
         try:
             self._open()
@@ -229,6 +230,8 @@ class Device:
         if self.instance:
             self.lib.vkDestroyInstance(self.instance, None)
             self.instance = None
+
+    __del__ = close
 
 
 class Program:
