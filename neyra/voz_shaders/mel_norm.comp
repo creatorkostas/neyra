@@ -15,14 +15,14 @@ vec2 gather() {
 void main() {
     uint id = gl_LocalInvocationID.x, m = x + gl_WorkGroupID.x;
     vec2 sum = vec2(0);
-    for (uint t = id; t < MEL_T; t += 64) sum += host[mask + t] * vec2(yf[m + t * MELS], 1);
+    for (uint t = id; t < MEL_T; t += 64) sum += xf[mask + t] * vec2(yf[m + t * MELS], 1);
     part[id] = sum;
     barrier();
     vec2 total = gather();
     float mean = total.x / total.y, squares = 0;
     barrier();
     for (uint t = id; t < MEL_T; t += 64) {
-        float v = (yf[m + t * MELS] - mean) * host[mask + t];
+        float v = (yf[m + t * MELS] - mean) * xf[mask + t];
         squares += v * v;
     }
     part[id] = vec2(squares, 0);

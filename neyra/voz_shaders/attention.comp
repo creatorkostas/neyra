@@ -3,26 +3,33 @@
 #include "common.glsl"
 // Relative-position attention for one query row (x) and head (y) per workgroup:
 // softmax(((q + u) k' + shift((q + v) P)) * scale + key_bias) * value.
+// Neighbouring lanes read neighbouring channels; one lane per key thrashes the cache (10x slower).
 layout(local_size_x = 64) in;
 layout(push_constant) uniform Push { uint q, k, v, y, u_bias, v_bias, positions, keys; };
 const float SCALE = 0.08837890625;
-shared float score[192];
+shared float partial[T * 16];
+shared float score[T];
 shared float part[64];
 
 void main() {
     uint id = gl_LocalInvocationID.x, row = gl_WorkGroupID.x, head = gl_WorkGroupID.y;
     uint i = row % T, first = row - i, at = head * 32;
+    // Sixteen lanes split the 32 channel groups, four sets of them split the keys.
+    uint lane = id % 16, d = at + lane * 2;
+    vec4 q0 = vec4(x4[q + row * 256 + d]), q1 = vec4(x4[q + row * 256 + d + 1]);
+    vec4 u0 = q0 + vec4(w4[u_bias + d]), u1 = q1 + vec4(w4[u_bias + d + 1]);
+    vec4 v0 = q0 + vec4(w4[v_bias + d]), v1 = q1 + vec4(w4[v_bias + d + 1]);
+    for (uint j = id / 16; j < T; j += 4) {
+        uint key = k + (first + j) * 256 + d, p = positions + (head * 376 + T + j - i) * 32 + lane * 2;
+        partial[j * 16 + lane] = dot(u0, vec4(x4[key])) + dot(u1, vec4(x4[key + 1]))
+                               + dot(v0, vec4(w4[p])) + dot(v1, vec4(w4[p + 1]));
+    }
+    barrier();
     float best = -1e30;
     for (uint j = id; j < T; j += 64) {
         float sum = 0;
-        uint p = positions + head * 128 * 376 + T + j - i;
-        for (uint d = 0; d < 32; d++) {
-            vec4 query = vec4(x4[q + row * 256 + at + d]);
-            sum += dot(query + vec4(w4[u_bias + at + d]), vec4(x4[k + (first + j) * 256 + at + d]));
-            sum += dot(query + vec4(w4[v_bias + at + d]), vec4(w1[p], w1[p + 376], w1[p + 752], w1[p + 1128]));
-            p += 1504;
-        }
-        score[j] = sum * SCALE + host[keys + first + j];
+        for (uint n = 0; n < 16; n++) sum += partial[j * 16 + n];
+        score[j] = sum * SCALE + xf[keys + first + j];
         best = max(best, score[j]);
     }
     part[id] = best;

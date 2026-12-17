@@ -2,13 +2,13 @@
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 // Pre-emphasis, 512-point windowed DFT, mel filters and log for one frame per workgroup.
-// host holds audio as [phase in hop, hop index]; the DFT kernel spans four hops.
+// xf holds audio as [phase in hop, hop index]; the DFT kernel spans four hops.
 layout(local_size_x = 64) in;
 layout(push_constant) uniform Push { uint audio, y, dft, filters, hops; float emphasis, guard; };
 shared float frame[640];
-shared float power[257];
+shared vec4 power[65];  // 257 bins, padded
 
-float at(int n) { return n < 0 ? 0. : host[audio + (n % HOP) * hops + n / HOP]; }
+float at(int n) { return n < 0 ? 0. : xf[audio + (n % HOP) * hops + n / HOP]; }
 
 void main() {
     uint id = gl_LocalInvocationID.x, t = gl_WorkGroupID.x;
@@ -17,20 +17,17 @@ void main() {
         frame[n] = at(s) + emphasis * at(s - 1);
     }
     barrier();
-    for (uint f = id; f < BINS; f += 64) {
-        float re = 0, im = 0;
-        uint a = dft + f * 160, b = a + BINS * 160;
-        for (uint n = 0; n < 160; n++) {
-            vec4 v = vec4(frame[4 * n], frame[4 * n + 1], frame[4 * n + 2], frame[4 * n + 3]);
-            re += dot(v, vec4(w4[a + n]));
-            im += dot(v, vec4(w4[b + n]));
+    for (uint f = id; f < 65; f += 64) {
+        vec4 re = vec4(0), im = vec4(0);
+        for (uint n = 0; n < 640; n++) {
+            re += frame[n] * vec4(w4[dft + n * 130 + f]);
+            im += frame[n] * vec4(w4[dft + n * 130 + 65 + f]);
         }
         power[f] = re * re + im * im;
     }
     barrier();
-    for (uint m = id; m < MELS; m += 64) {
-        float sum = 0;
-        for (uint f = 0; f < BINS; f++) sum += power[f] * float(w1[filters + m * BINS + f]);
-        yf[y + t * MELS + m] = log(sum + guard);
-    }
+    if (id >= 32) return;
+    vec4 sum = vec4(0);
+    for (uint f = 0; f < BINS; f++) sum += power[f / 4][f % 4] * vec4(w4[filters + f * 32 + id]);
+    yf4[y + t * 32 + id] = log(sum + guard);
 }

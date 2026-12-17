@@ -86,10 +86,10 @@ class VozGpu:
             self.weights = vk.Buffer(device, length, vk.STORAGE | vk.TRANSFER_DST, vk.DEVICE_LOCAL)
             self._upload(root / 'encoder.weights', extra)
             self._plan_arena()
-            self.host = vk.Buffer(device, 4 * (RESULTS + MAX_BATCH * FRAMES * JOINT), vk.STORAGE,
+            self.host = vk.Buffer(device, 4 * (RESULTS + MAX_BATCH * FRAMES * JOINT), vk.STORAGE | vk.TRANSFER_SRC,
                                   vk.HOST_VISIBLE | vk.HOST_COHERENT | vk.HOST_CACHED)
             self.floats = np.frombuffer(self.host.view(), np.float32)
-            self.arena = vk.Buffer(device, self.arena_bytes, vk.STORAGE, vk.DEVICE_LOCAL)
+            self.arena = vk.Buffer(device, self.arena_bytes, vk.STORAGE | vk.TRANSFER_DST, vk.DEVICE_LOCAL)
             self.program = vk.Program(device, [self.weights, self.arena, self.arena, self.host], 32)
             self.pipelines, self.recorded = {}, {}
             for batch in range(1, MAX_BATCH + 1):
@@ -107,7 +107,7 @@ class VozGpu:
             self.offsets[name] = at
             parts.append(values)
             at += values.nbytes
-            assert at % 8 == 0 or name == 'mel.filters'
+            assert at % 8 == 0
 
         for name in ('conv0', 'conv2', 'conv3', 'conv5', 'conv6'):
             add(name + '.bias', tensor(encoder, f'inner.inner.pre_encode.{name}.bias'))
@@ -121,19 +121,24 @@ class VozGpu:
             add(f'{layer}.depthwise.bias', tensor(encoder, prefix + 'conv.depthwise_conv.bias'))
             add(f'{layer}.u', tensor(encoder, f'onnx::Add_{4782 + 31 * layer}'))
             add(f'{layer}.v_bias', tensor(encoder, f'onnx::Add_{4783 + 31 * layer}'))
-        dft = tensor(mel, 'inner.stft.weight').reshape(514, HOP, 4)
-        add('mel.dft', dft.transpose(0, 2, 1).ravel())
-        add('mel.filters', tensor(mel, 'inner.mel.weight'))
+        # [sample, (real, imaginary), bin] with the 257 bins padded to 260, and [bin, mel band].
+        dft = tensor(mel, 'inner.stft.weight').reshape(2, 257, HOP, 4).transpose(3, 2, 0, 1)
+        add('mel.dft', np.pad(dft, ((0, 0), (0, 0), (0, 0), (0, 3))).ravel())
+        add('mel.filters', tensor(mel, 'inner.mel.weight').reshape(128, 257).T.ravel())
         self.emphasis = float(tensor(mel, 'inner.preemph.weight').reshape(HOP, HOP, 2)[1, 0, 1])
         self.guard, self.eps = (float(tensor(mel, 'inner.' + name)[0]) for name in ('log_guard', 'std_eps'))
         return np.concatenate(parts)
 
     def _reordered(self, path):
-        """Matrices whose stored axis order does not suit the [frequency, channel] layout used here."""
+        """Matrices whose stored axis order does not suit the [frequency, channel] layout used here,
+        and position tables turned so that each dot product reads consecutive values."""
         def read(name, count):
             return np.fromfile(path, '<f2', count, offset=self.offsets[name])
         for name in ('conv3', 'conv6'):
             yield self.offsets[name], read(name, 256 * 256).reshape(256, 256).T
+        for layer in range(LAYERS):
+            name = f'{layer}.positions'
+            yield self.offsets[name], read(name, 8 * 128 * 376).reshape(8, 128, 376).transpose(0, 2, 1)
         flatten = read('flatten', 4096 * WIDTH).reshape(256, 16, WIDTH)
         yield self.offsets['flatten'], flatten.transpose(1, 0, 2)
 
@@ -188,7 +193,8 @@ class VozGpu:
         for frames, bands in ((750, 64), (375, 32), (375, 32), (188, 16)):
             self.maps.append(self.maps[-1] + frames * bands * 64)
         front_end = self.maps[-1] + 188 * 16 * 64
-        self.arena_bytes = 8 * max(layers_end, front_end)
+        self.inputs = 2 * max(layers_end, front_end)  # fp32 copy of the host inputs
+        self.arena_bytes = 4 * (self.inputs + RESULTS)
 
     def _pipeline(self, shader, *constants):
         key = (shader, *constants)
@@ -234,10 +240,15 @@ class VozGpu:
 
         maps = self.maps
         for n in range(batch):
-            audio = n * WINDOW
+            audio = self.inputs + n * WINDOW
             start()
-            run('logmel', (MEL_FRAMES,), struct.pack('5I2f', audio, self.mel * 2, w('mel.dft'), self.offsets['mel.filters'] // 2,
-                                                    HOPS, self.emphasis, self.guard))
+            if n == 0:
+                # Shaders read host memory uncached over PCIe, so copy the inputs once.
+                for at, count in ((0, batch * WINDOW), (KEYS, rows)):
+                    copy = vk.Copy(4 * at, 4 * (self.inputs + at), 4 * count)
+                    device.lib.vkCmdCopyBuffer(commands, self.host.handle, self.arena.handle, vk.u32(1), ctypes.byref(copy))
+                device.barrier(commands, vk.ANY_WRITE, vk.SHADER)
+            run('logmel', (MEL_FRAMES,), struct.pack('5I2f', audio, self.mel // 2, w('mel.dft'), w('mel.filters'), HOPS, self.emphasis, self.guard))
             run('mel_norm', (128,), struct.pack('2If', self.mel * 2, audio + AUDIO, self.eps))
 
             def conv2d(name, x, y, frames, bands, first=0):
@@ -258,7 +269,7 @@ class VozGpu:
             for index, name in enumerate('qkv'):
                 matmul(PLAIN, f'{layer}.{name}', self.a, self.b[index], WIDTH, WIDTH, barrier=name == 'v')
             run('attention', (rows, 8), struct.pack(
-                '8I', *self.b[:3], self.a, w(f'{layer}.u'), w(f'{layer}.v_bias'), self.offsets[f'{layer}.positions'] // 2, KEYS))
+                '8I', *self.b[:3], self.a, w(f'{layer}.u'), w(f'{layer}.v_bias'), w(f'{layer}.positions'), self.inputs + KEYS))
             matmul(RESIDUAL, f'{layer}.attention.out', self.a, self.residual, WIDTH, WIDTH)
             norm(layer, 'conv')
             for index, name in enumerate(('gate', 'value')):
