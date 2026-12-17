@@ -1,0 +1,32 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// LayerNorm over 1024 channels of the fp32 residual, one row per workgroup.
+layout(constant_id = 0) const uint IN_PLACE = 0;
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint x, y, scale, bias; };
+shared vec2 part[64];
+
+void main() {
+    uint id = gl_LocalInvocationID.x, row = gl_WorkGroupID.x * 256;
+    vec4 v[4];
+    float sum = 0;
+    [[unroll]] for (uint i = 0; i < 4; i++) { v[i] = yf4[x + row + i * 64 + id]; sum += dot(v[i], vec4(1)); }
+    part[id].x = sum;
+    barrier();
+    float mean = 0;
+    for (uint i = 0; i < 64; i++) mean += part[i].x;
+    mean /= 1024;
+    sum = 0;
+    [[unroll]] for (uint i = 0; i < 4; i++) { v[i] -= mean; sum += dot(v[i], v[i]); }
+    part[id].y = sum;
+    barrier();
+    float variance = 0;
+    for (uint i = 0; i < 64; i++) variance += part[i].y;
+    float unit = inversesqrt(variance / 1024 + 1e-5);
+    [[unroll]] for (uint i = 0; i < 4; i++) {
+        uint c = i * 64 + id;
+        vec4 r = v[i] * unit * vec4(w4[scale + c]) + vec4(w4[bias + c]);
+        if (IN_PLACE == 1) yf4[y + row + c] = r; else y4[y + row + c] = f16vec4(r);
+    }
+}

@@ -1,0 +1,47 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// Y[N, M] = X[N, K] * W[K, M]. Each invocation owns ROWS rows by four columns. Products are summed
+// in fp16 over 32 steps, then in fp32, which keeps packed fp16 speed without fp16 drift.
+layout(constant_id = 0) const uint ROWS = 8;
+layout(constant_id = 1) const uint MODE = 0;
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint w, x, y, N, K, M, bias; };
+const uint STEP = 8;
+
+void main() {
+    uint row0 = gl_WorkGroupID.y * ROWS, col = gl_GlobalInvocationID.x, M4 = M / 4, K4 = K / 4;
+    if (col >= M4) return;
+    vec4 total[ROWS];
+    uint rows[ROWS];
+    [[unroll]] for (uint r = 0; r < ROWS; r++) { total[r] = vec4(0); rows[r] = x + min(row0 + r, N - 1) * K4; }
+    uint at = w + col;
+    for (uint k = 0; k < K4; k += STEP) {
+        f16vec4 sum[ROWS];
+        [[unroll]] for (uint r = 0; r < ROWS; r++) sum[r] = f16vec4(0);
+        [[unroll]] for (uint j = 0; j < STEP; j++) {
+            f16vec4 a = w4[at], b = w4[at + M4], c = w4[at + 2 * M4], d = w4[at + 3 * M4];
+            at += 4 * M4;
+            [[unroll]] for (uint r = 0; r < ROWS; r++) {
+                f16vec4 v = x4[rows[r] + k + j];
+                sum[r] = fma(v.xxxx, a, sum[r]);
+                sum[r] = fma(v.yyyy, b, sum[r]);
+                sum[r] = fma(v.zzzz, c, sum[r]);
+                sum[r] = fma(v.wwww, d, sum[r]);
+            }
+        }
+        [[unroll]] for (uint r = 0; r < ROWS; r++) total[r] += vec4(sum[r]);
+    }
+    [[unroll]] for (uint r = 0; r < ROWS; r++) {
+        if (row0 + r >= N) continue;
+        uint to = y + (row0 + r) * M4 + col;
+        vec4 v = total[r];
+        if (MODE == 0) y4[to] = f16vec4(v);                                   // plain
+        else if (MODE == 1) y4[to] = f16vec4(v / (1 + exp(-v)));              // SiLU
+        else if (MODE == 2) yf4[to] += v;                                     // residual
+        else if (MODE == 3) yf4[to] += 0.5 * v;                               // half residual
+        else if (MODE == 4) y4[to] = f16vec4(max(v + vec4(w4[bias + col]), 0)); // bias, ReLU
+        else if (MODE == 5) yf4[to] = v + vec4(w4[bias + col]);               // bias, start residual
+        else host4[to] = v + vec4(w4[bias + col]);                            // bias, result
+    }
+}

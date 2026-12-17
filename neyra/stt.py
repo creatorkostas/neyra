@@ -22,7 +22,6 @@ WINDOW_MIN_SAMPLES = round(WINDOW_MIN_SECONDS * SAMPLE_RATE)
 # words; single quiet frames are usually a fricative inside a word.
 PAUSE_RATIO = 10 ** (-12 / 10)
 PAUSE_FRAMES = 3  # 60 ms
-VOZ_IDLE_SECONDS = 300  # CPU only: on a GPU the weights live in VRAM, so Voz stays loaded
 SILENCE = 1e-5  # mean square below this is room noise, which the model may hallucinate on
 
 
@@ -72,6 +71,8 @@ class Transcriber(QObject):
         self._voz_wanted = True
         self._voz_idle_timer = None
         self._voz_idle_unloaded = False
+        self._voz_runtime = self._voz_loaded_runtime = "auto"
+        self._voz_idle_seconds = 0  # 0 keeps Voz loaded
         self._whistle_ready = threading.Event()
         self._whistle_start_lock = threading.Lock()
         self._whistle_thread = None
@@ -110,6 +111,11 @@ class Transcriber(QObject):
             self._whistle_thread = threading.Thread(target=load, name="whistle-model-loader", daemon=True)
             self._whistle_thread.start()
 
+    def configure_voz(self, runtime, idle_minutes):
+        """Apply the Voz settings now, or as soon as the current load or recording ends."""
+        self._voz_runtime, self._voz_idle_seconds = runtime, idle_minutes * 60
+        self._settle_voz_later()
+
     def release_voz(self):
         """Unload Voz now, or as soon as its current load or recording ends."""
         self._voz_wanted = self._voz_idle_unloaded = False
@@ -121,7 +127,7 @@ class Transcriber(QObject):
             threading.Thread(target=self._settle_voz, name="voz-release", daemon=True).start()
 
     def _settle_voz(self, idle=False):
-        """Unload Voz when unselected or idle; otherwise restart the CPU idle timer."""
+        """Unload Voz when unselected or idle, reload it on a new runtime, or restart the idle timer."""
         with self._voz_start_lock:
             if self._voz_idle_timer:
                 self._voz_idle_timer.cancel()
@@ -129,15 +135,24 @@ class Transcriber(QObject):
             engine = self._voz_engine
             if self._closed or engine is None or not self._worker_done.is_set():
                 return
-            if self._voz_wanted and not idle:
-                if getattr(engine, "provider", "gpu") is None:
-                    self._voz_idle_timer = threading.Timer(VOZ_IDLE_SECONDS, self._settle_voz, kwargs={"idle": True})
+            reload = self._voz_wanted and not idle
+            if reload and self._voz_loaded_runtime == self._voz_runtime:
+                if self._voz_idle_seconds:
+                    self._voz_idle_timer = threading.Timer(self._voz_idle_seconds, self._settle_voz, kwargs={"idle": True})
                     self._voz_idle_timer.daemon = True
                     self._voz_idle_timer.start()
                 return
-            self._voz_idle_unloaded = self._voz_wanted
+            self._voz_idle_unloaded = self._voz_wanted and idle
             del engine
             self._discard_voz()
+        if reload:
+            try:
+                self._start_voz()
+            except Exception as exc:
+                self.model_status.emit("voz", "error", f"Voz could not load: {exc}", -1)
+            else:
+                self._settle_voz()
+            return
         self.model_status.emit("voz", "idle", "Voz is unloaded to free memory. It reloads when you need it.", -1)
 
     def prepare_voz(self):
@@ -145,7 +160,8 @@ class Transcriber(QObject):
             return
         self._voz_wanted = True
         if self._voz_ready and self._voz_engine is not None:
-            self.model_status.emit("voz", "ready", "Voz is ready for your next recording.", 100)
+            if self._voz_loaded_runtime == self._voz_runtime:  # otherwise a reload is on its way
+                self.model_status.emit("voz", "ready", self._voz_ready_text(), 100)
             return
         if self._voz_prepare_thread and self._voz_prepare_thread.is_alive():
             return
@@ -159,6 +175,11 @@ class Transcriber(QObject):
 
         self._voz_prepare_thread = threading.Thread(target=load, name="voz-model-loader", daemon=True)
         self._voz_prepare_thread.start()
+
+    def _voz_ready_text(self):
+        from .voz import PROVIDER_LABELS
+        runtime = PROVIDER_LABELS.get(getattr(self._voz_engine, "provider", None), "CPU")
+        return f"Voz is ready for your next recording ({runtime})."
 
     def _wait_for_whistle(self):
         self.prepare_whistle()
@@ -205,7 +226,7 @@ class Transcriber(QObject):
             else:
                 ready = self._voz_ready and self._voz_wanted if model == "voz" else self._whistle_ready.is_set() and self._whistle_load_error is None
                 if ready:
-                    self.model_status.emit(model, "ready", f"{model.title()} is ready for another recording.", 100)
+                    self.model_status.emit(model, "ready", self._voz_ready_text() if model == "voz" else "Whistle is ready for another recording.", 100)
                 self.finished.emit(result or "")
             self._settle_voz_later()
 
@@ -340,14 +361,16 @@ class Transcriber(QObject):
                 raise RuntimeError("Neyra is shutting down.")
             if self._voz_engine is None:
                 from .voz import VozEngine
-                engine = VozEngine(lambda state, detail, progress: self.model_status.emit("voz", state, detail, progress), self._voz_closed)
+                runtime = self._voz_runtime
+                engine = VozEngine(lambda state, detail, progress: self.model_status.emit("voz", state, detail, progress),
+                                   self._voz_closed, device=runtime)
                 if self._closed:
                     engine.close()
                     raise RuntimeError("Neyra is shutting down.")
-                self._voz_engine = engine
+                self._voz_engine, self._voz_loaded_runtime = engine, runtime
                 self._voz_idle_unloaded = False
             self._voz_ready = True
-            self.model_status.emit("voz", "ready", "Voz is ready for your next recording.", 100)
+            self.model_status.emit("voz", "ready", self._voz_ready_text(), 100)
             return self._voz_engine
 
     def _discard_voz(self):

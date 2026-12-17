@@ -1,0 +1,20 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// SiLU(depthwise_conv9(gate * sigmoid(value)) + bias), over time within each window.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint gate, value, y, w, bias; };
+
+void main() {
+    uint c = gl_GlobalInvocationID.x, row = gl_WorkGroupID.y;
+    int t = int(row % T);
+    vec4 sum = vec4(w4[bias + c]);
+    [[unroll]] for (int n = 0; n < 9; n++) {
+        int s = t + n - 4;
+        if (s < 0 || s >= int(T)) continue;
+        uint from = (row + n - 4) * 256 + c, at = w + c * 36 + n;
+        vec4 x = vec4(x4[gate + from]) / (1 + exp(-vec4(x4[value + from])));
+        sum += x * vec4(w1[at], w1[at + 9], w1[at + 18], w1[at + 27]);
+    }
+    y4[y + row * 256 + c] = f16vec4(sum / (1 + exp(-sum)));
+}

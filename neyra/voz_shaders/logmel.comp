@@ -1,0 +1,33 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// Pre-emphasis, 512-point windowed DFT, mel filters and log for one frame per workgroup.
+// xf holds audio as [phase in hop, hop index]; the DFT kernel spans four hops.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint audio, y, dft, filters, hops; float emphasis, guard; };
+shared float frame[640];
+shared vec4 power[65];  // 257 bins, padded
+
+float at(int n) { return n < 0 ? 0. : xf[audio + (n % HOP) * hops + n / HOP]; }
+
+void main() {
+    uint id = gl_LocalInvocationID.x, t = gl_WorkGroupID.x;
+    for (uint n = id; n < 640; n += 64) {
+        int s = int(t * HOP + n);
+        frame[n] = at(s) + emphasis * at(s - 1);
+    }
+    barrier();
+    for (uint f = id; f < 65; f += 64) {
+        vec4 re = vec4(0), im = vec4(0);
+        for (uint n = 0; n < 640; n++) {
+            re += frame[n] * vec4(w4[dft + n * 130 + f]);
+            im += frame[n] * vec4(w4[dft + n * 130 + 65 + f]);
+        }
+        power[f] = re * re + im * im;
+    }
+    barrier();
+    if (id >= 32) return;
+    vec4 sum = vec4(0);
+    for (uint f = 0; f < BINS; f++) sum += power[f / 4][f % 4] * vec4(w4[filters + f * 32 + id]);
+    yf4[y + t * 32 + id] = log(sum + guard);
+}

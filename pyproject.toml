@@ -30,6 +30,9 @@ neyra = "neyra.main:main"
 [tool.setuptools.packages.find]
 include = ["neyra*"]
 
+[tool.setuptools.package-data]
+neyra = ["voz_shaders/*"]
+
 [project.optional-dependencies]
 build = ["nuitka>=2.6", "ordered-set>=4.1", "zstandard>=0.23"]
 companion = [

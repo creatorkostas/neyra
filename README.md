@@ -1,6 +1,6 @@
 # Neyra — Your personal voice workspace
 
-A local dictation dashboard and floating recording overlay for Windows 10/11, Linux, and Apple silicon Macs. Cactus Whistle recognizes English and shows live text every few seconds. Desert Ant Voz supports 25 languages and produces its transcript after recording stops. Both engines run on your CPU. X11 has the best Linux shortcut support; see the Wayland limitations below.
+A local dictation dashboard and floating recording overlay for Windows 10/11, Linux, and Apple silicon Macs. Cactus Whistle recognizes English and shows live text every few seconds. Desert Ant Voz supports 25 languages and produces its transcript after recording stops. Whistle runs on your CPU; Voz uses a supported GPU when there is one. X11 has the best Linux shortcut support; see the Wayland limitations below.
 
 PC audio is muted while you record dictation, reminder commands, or assistant commands, and its previous mute state is restored when you stop. Disable **Mute PC audio while I speak** under **Voice settings → Microphone / models → Desktop**. Meeting recording and microphone testing keep PC audio available.
 
@@ -32,9 +32,9 @@ uv run python -m neyra.main
 
 This uses the Python 3.12 version specified in `.python-version`.
 
-In **Voice settings**, choose **Whistle** for live text or **Voz** for a final transcript after recording stops. Selecting an engine loads its model in the background. Voz downloads about 1.2 GB on first use and caches the files locally. On a GPU its weights live in about 1.2 GB of video memory and it stays loaded while selected; on Windows, Neyra then drops its leftover loading buffers from physical RAM, although about 1.5 GB stays reserved (commit) until Voz unloads. On the CPU it uses 2–3 GB of RAM and at most four inference threads, unloads after five idle minutes, and reloads when you start recording. Switching to Whistle unloads Voz.
+In **Voice settings**, choose **Whistle** for live text or **Voz** for a final transcript after recording stops. Selecting an engine loads its model in the background. Voz downloads about 1.2 GB on first use and caches the files locally. On a GPU its weights live in about 1.2 GB of video memory and Windows reserves about as much system memory (commit) until Voz unloads. On the CPU it uses 2–3 GB of RAM and at most four inference threads. **Voz runtime** chooses Automatic, Vulkan, WebGPU, or CPU; the model status shows which one is running. **Unload Voz after idle for** frees that memory after 1 to 60 minutes without a recording, and Voz reloads when you next start recording. The default is Unlimited, which keeps it loaded. Switching to Whistle unloads Voz.
 
-The Home capture bar shows model loading and transcription status. Voz uses Python and ONNX Runtime, runs the encoder on the GPU through WebGPU (or CoreML on macOS), and needs no Node.js installation. Model weights download on first use. See [providers and Python Voz](docs/providers-and-python-voz.md) for setup, measured results, and current validation limits.
+The Home capture bar shows model loading and transcription status. Voz uses Python and ONNX Runtime, runs the encoder on the GPU through Vulkan on Windows, WebGPU on Linux, or CoreML on macOS, and needs no Node.js installation. Model weights download on first use. See [providers and Python Voz](docs/providers-and-python-voz.md) for setup, measured results, and current validation limits.
 
 ## Android companion
 
@@ -326,7 +326,7 @@ Assistant checks cover command restrictions, clipboard preservation, reviewed so
 ## Troubleshooting
 
 - **Model errors:** test `needle whistle playground` for Whistle. For Voz, run `uv sync --locked` and allow internet access for its first model download, or configure `NEYRA_VOZ_MODEL_DIR`.
-- **Voz runs on the CPU:** check the loading message for the provider. `NEYRA_VOZ_DEVICE=gpu` forces acceleration; see [execution providers](docs/providers-and-python-voz.md) for driver requirements and `scripts/benchmark_voz.py`.
+- **Voz runs on the CPU:** the model status in Voice settings shows the runtime in use. Choose another under **Voz runtime**; see [execution providers](docs/providers-and-python-voz.md) for driver requirements and `scripts/benchmark_voz.py`.
 - **No mic:** check OS microphone permissions, default input device, and PortAudio availability.
 - **No shortcuts on Wayland:** expected. Use tray and configure compositor bindings if needed.
 - **Text didn't paste:** use tray → Copy last transcript; verify focus and clipboard tools.

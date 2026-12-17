@@ -80,11 +80,14 @@ normal install needs no configuration:
 | Platform | Wheel | Accelerated provider |
 | --- | --- | --- |
 | Linux x86_64 | `onnxruntime-webgpu` | WebGPU (Vulkan driver) |
-| Windows x86_64 | `onnxruntime-webgpu` | WebGPU (Dawn over DirectX 12) |
+| Windows x86_64 | `onnxruntime-webgpu` | Vulkan encoder (below), then WebGPU (Dawn over DirectX 12) |
 | macOS | `onnxruntime` | CoreML |
 | Other | `onnxruntime` | CPU only |
 
-`NEYRA_VOZ_DEVICE` accepts `auto` (default), `cpu`, `gpu`, or `webgpu`.
+**Voice settings → Speech model → Voz runtime** selects the runtime. The variables
+below override it for diagnosis and benchmarks, and disable that setting.
+
+`NEYRA_VOZ_DEVICE` accepts `auto` (default), `cpu`, `gpu`, `webgpu`, or `vulkan`.
 `NEYRA_VOZ_ONNX_PROVIDER` names an installed provider explicitly and overrides the
 device setting. `NEYRA_VOZ_CACHE_DIR` relocates the OpenVINO kernel cache, which
 avoids recompiling the graphs on every start. If a GPU session cannot be created,
@@ -125,6 +128,50 @@ with `uv`, so the variants cannot overwrite each other. On Windows,
 `scripts/benchmark_voz_windows.ps1` installs the locked dependencies, reports the
 display adapter, and compares CPU with WebGPU (add `-Variants cpu,webgpu,directml`
 to include DirectML). Packaged builds still need target-device verification.
+
+### Vulkan encoder
+
+`neyra/voz_gpu.py` runs the mel front end and encoder directly on Vulkan compute,
+without ONNX Runtime. It supports only the pinned Voz v0.5.0 files, checked by
+SHA-256, and only batches of one to four windows. `neyra/vulkan_compute.py` calls
+the Vulkan loader that ships with GPU drivers through `ctypes`, so it adds no
+dependency. The decoder stays on ONNX Runtime's CPU provider.
+
+Windows uses it automatically with a discrete GPU that has Vulkan 1.2, 16-bit
+floats, and 16-bit storage. Choosing **Vulkan** explicitly also tries integrated GPUs
+and Linux, which are untested; choosing **WebGPU** skips it. If loading
+fails, or a run fails later (for example after a driver restart), the engine logs
+the error, opens the ONNX Runtime sessions, and repeats the same audio there.
+
+Medians on a Ryzen 2600X with an RX 6600, Windows 11, three alternating processes:
+
+| | WebGPU | Vulkan |
+| --- | --- | --- |
+| Engine load | 5.5 s (3.0-5.6) | 0.8 s (0.8-1.3) |
+| First 4.5 s clip after load | 1.5 s | 0.11 s |
+| Mel and encoder, one window | 107 ms | 40 ms |
+| Mel and encoder, four windows | 377 ms | 123 ms |
+| VRAM after load / in use | 1180 / 1415 MB | 1222 / 1222 MB |
+| Encoder RMS error against the CPU provider | 1.7% | 0.7% |
+
+Committed memory cannot drop below the size of the weights. Windows reserves
+system memory to evict VRAM into, about 1.15 GB here. Plain Direct3D 12 and
+Vulkan allocations show the same charge before anything is uploaded. Offering the
+memory with `ALLOW_DECOMMIT` did not release it, and shared heaps only move the
+charge out of the process counter. The Vulkan encoder frees its upload buffer
+after loading, which leaves 1.39 GB committed instead of 1.6-1.8 GB. Unloading Voz
+releases all of it: **Unload Voz after idle for** does that after a chosen time
+(default: unlimited), and the reload starts as soon as the next recording does.
+
+The shaders are GLSL in `neyra/voz_shaders/`, with the compiled SPIR-V beside
+them. After editing one, rebuild it with `glslc` from the Vulkan SDK:
+
+```sh
+glslc --target-env=vulkan1.2 -O matmul.comp -o matmul.spv
+```
+
+Set `NEYRA_VOZ_MODEL_DIR` when running `tests/test_voz_gpu.py` to include the
+accuracy test against ONNX Runtime; it is skipped otherwise.
 
 ### Pipeline performance
 

@@ -1,0 +1,22 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// 3x3 stride-2 convolution with 256 channels, stored as [time, frequency, channel].
+// FIRST reads the one-channel fp32 mel and applies ReLU; otherwise depthwise over fp16.
+layout(constant_id = 0) const uint FIRST = 0;
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint x, y, w, bias; int frames, bands; };
+
+void main() {
+    uint c = gl_LocalInvocationID.x;
+    int f = int(gl_WorkGroupID.x), t = int(gl_WorkGroupID.y);
+    vec4 sum = vec4(w4[bias + c]);
+    [[unroll]] for (int i = 0; i < 3; i++) [[unroll]] for (int j = 0; j < 3; j++) {
+        int a = 2 * t + i - 1, b = 2 * f + j - 1;
+        if (a < 0 || a >= frames || b < 0 || b >= bands) continue;
+        uint at = w + c * 36 + i * 3 + j, from = a * bands + b;
+        vec4 v = FIRST == 1 ? vec4(xf[x + from]) : vec4(x4[x + from * 64 + c]);
+        sum += v * vec4(w1[at], w1[at + 9], w1[at + 18], w1[at + 27]);
+    }
+    y4[y + (t * (bands / 2) + f) * 64 + c] = f16vec4(FIRST == 1 ? max(sum, 0) : sum);
+}

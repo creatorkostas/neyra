@@ -7,6 +7,7 @@ SPDX-License-Identifier: LicenseRef-DAL-Source-Available-1.0
 See packaging/licenses/DesertAnt-LICENSE.md. Model weights are not bundled.
 """
 import json
+import logging
 import os
 import shutil
 import sys
@@ -21,6 +22,7 @@ FILES = ('meta.json', 'vocab.json', 'embedding.f16', 'mel.onnx', 'encoder.onnx',
 
 CPU_PROVIDER = 'CPUExecutionProvider'
 GPU_SESSIONS = frozenset({'mel', 'encoder'})
+VULKAN = 'Vulkan'  # voz_gpu.py, not an ONNX Runtime provider
 ENCODER_BATCH = 4  # windows per GPU encoder run; more stops paying off
 DECODER_LANES = 16  # fallback lane cap when the metadata omits it
 PROVIDER_OPTIONS = {
@@ -39,6 +41,7 @@ PROVIDER_LABELS = {
     'DmlExecutionProvider': 'DirectML',
     'OpenVINOExecutionProvider': 'OpenVINO',
     'WebGpuExecutionProvider': 'WebGPU',
+    VULKAN: 'Vulkan',
 }
 
 
@@ -107,7 +110,8 @@ def select_provider(available, platform=None, requested=None, device=None):
     """Pick the GPU execution provider for this machine, or None for CPU only.
 
     ``NEYRA_VOZ_ONNX_PROVIDER`` names an installed provider explicitly.
-    ``NEYRA_VOZ_DEVICE`` accepts auto (default), cpu, gpu, or webgpu.
+    ``NEYRA_VOZ_DEVICE`` accepts auto (default), cpu, gpu, webgpu, or vulkan.
+    Vulkan is not an ONNX provider, so here it picks the provider to fall back to.
     """
     platform = platform or sys.platform
     requested = (os.environ.get('NEYRA_VOZ_ONNX_PROVIDER', '') if requested is None else requested).strip()
@@ -120,10 +124,10 @@ def select_provider(available, platform=None, requested=None, device=None):
         return None
     if device == 'webgpu':
         preferred = ('WebGpuExecutionProvider',)
-    elif device in ('gpu', 'auto'):
+    elif device in ('gpu', 'auto', 'vulkan'):
         preferred = PLATFORM_PROVIDERS.get(platform, ())
     else:
-        raise ValueError('NEYRA_VOZ_DEVICE must be auto, cpu, gpu, or webgpu.')
+        raise ValueError('NEYRA_VOZ_DEVICE must be auto, cpu, gpu, webgpu, or vulkan.')
     return next((name for name in preferred if name in available), None)
 
 
@@ -149,12 +153,33 @@ def session_providers(provider, name, device=None):
     return [CPU_PROVIDER]
 
 
+def use_vulkan(platform=None, requested=None, device=None):
+    """Whether to try the Vulkan encoder before ONNX Runtime.
+
+    It is automatic only on Windows, where it was measured. Other platforms can
+    opt in with ``NEYRA_VOZ_DEVICE=vulkan``.
+    """
+    requested = (os.environ.get('NEYRA_VOZ_ONNX_PROVIDER', '') if requested is None else requested).strip()
+    device = (os.environ.get('NEYRA_VOZ_DEVICE', 'auto') if device is None else device).strip().lower()
+    if requested:
+        return False
+    return device == 'vulkan' or (platform or sys.platform) == 'win32' and device in ('auto', 'gpu')
+
+
+def runtime_choices(platform=None):
+    """(label, value) pairs for the runtime setting; values match ``NEYRA_VOZ_DEVICE``."""
+    if (platform or sys.platform) == 'darwin':
+        return [('Automatic (recommended)', 'auto'), ('CPU', 'cpu')]
+    return [('Automatic (recommended)', 'auto'), ('Vulkan', 'vulkan'), ('WebGPU', 'webgpu'), ('CPU', 'cpu')]
+
+
 def release_loader_memory():
     """Drop pages left over from loading out of physical RAM on Windows.
 
-    The encoder weights live in VRAM after loading, but the WebGPU upload buffers
-    keep about 600 MB resident. They stay committed until the session closes;
-    no provider option frees them. Pages still in use return on first access.
+    The encoder weights live in VRAM after loading, but WebGPU loading leaves
+    about 600 MB resident. Pages still in use return on first access. This does
+    not lower committed memory: Windows reserves an eviction copy of all VRAM a
+    process allocates, whichever GPU API it uses.
     """
     if sys.platform != 'win32':
         return
@@ -275,7 +300,9 @@ def splice(previous, following, at):
 
 
 class VozEngine:
-    def __init__(self, status=lambda *args: None, closed=None):
+    gpu = None
+
+    def __init__(self, status=lambda *args: None, closed=None, device='auto'):
         import onnxruntime as ort
         self.closed = closed or threading.Event()
         self.directory = root = model_directory(status)
@@ -289,27 +316,23 @@ class VozEngine:
         if len(self.vocabulary) < c['vocab_size']:
             raise ValueError('Voz vocabulary is too small.')
         self.embedding = np.fromfile(root / 'embedding.f16', dtype='<f2').astype(np.float32).reshape(c['vocab_size'] + 1, c['pred_hidden'])
-        options = ort.SessionOptions()
+        self.options = options = ort.SessionOptions()
         options.intra_op_num_threads = min(4, os.cpu_count() or 1)
         options.inter_op_num_threads = 1
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        self.device = os.environ.get('NEYRA_VOZ_DEVICE', 'auto').strip().lower()
+        # The environment overrides the saved setting, for diagnosis and benchmarks.
+        self.device = (os.environ.get('NEYRA_VOZ_DEVICE') or device).strip().lower()
+        # Reports an invalid setting even when Vulkan ends up doing the work.
         self.provider = select_provider(ort.get_available_providers(), device=self.device)
-        if self.provider == 'DmlExecutionProvider':
-            options.enable_mem_pattern = False
-            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        label = PROVIDER_LABELS.get(self.provider, 'CPU')
-        status('loading', f'Loading Voz ONNX sessions in Python ({label})...', -1)
-        decoder = relaxed_decoder(root)
-        try:
-            self.sessions = self._load_sessions(ort, root, options, self.provider, self.device, decoder)
-        except Exception:
-            if self.provider is None:
-                raise
-            status('loading', f'Voz {label} acceleration is unavailable; using the CPU.', -1)
-            self.provider = None
-            self.device = 'cpu'
-            self.sessions = self._load_sessions(ort, root, options, None, self.device, decoder)
+        if use_vulkan(device=self.device):
+            status('loading', 'Loading Voz (Vulkan)...', -1)
+            try:
+                from .voz_gpu import VozGpu
+                self.gpu = VozGpu(root, any_gpu=self.device == 'vulkan')
+                self.provider = VULKAN
+            except Exception:
+                logging.exception('Voz Vulkan acceleration is unavailable; using ONNX Runtime.')
+        self.sessions = self._open_sessions(('decoder',) if self.gpu else ('mel', 'encoder', 'decoder'), status)
         declared = self.sessions['decoder'].get_inputs()[0].shape[0]
         self.dynamic_lanes = not isinstance(declared, int)
         self.lanes = min(c.get('decode_lanes') or DECODER_LANES, 16) if self.dynamic_lanes else declared
@@ -321,9 +344,37 @@ class VozEngine:
         if self.provider:
             release_loader_memory()
 
-    def _load_sessions(self, ort, root, options, provider, device, decoder=None):
+    def _open_sessions(self, names, status=lambda *args: None):
+        """Open ONNX Runtime sessions on the selected provider, or on the CPU when it fails."""
+        import onnxruntime as ort
+        root, options = self.directory, self.options
+        decoder = relaxed_decoder(root) if 'decoder' in names else None
+        if self.provider == 'DmlExecutionProvider':
+            options.enable_mem_pattern = False
+            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        label = PROVIDER_LABELS.get(self.provider, 'CPU')
+        status('loading', f'Loading Voz ONNX sessions in Python ({label})...', -1)
+        try:
+            return self._load_sessions(ort, root, options, self.provider, self.device, decoder, names)
+        except Exception:
+            if self.provider is None:
+                raise
+            status('loading', f'Voz {label} acceleration is unavailable; using the CPU.', -1)
+            self.provider = None
+            self.device = 'cpu'
+            return self._load_sessions(ort, root, options, None, self.device, decoder, names)
+
+    def _leave_vulkan(self):
+        """Continue on ONNX Runtime after the GPU failed, for example when its driver restarted."""
+        import onnxruntime as ort
+        gpu, self.gpu = self.gpu, None
+        gpu.close()
+        self.provider = select_provider(ort.get_available_providers(), device=self.device)
+        self.sessions.update(self._open_sessions(('mel', 'encoder')))
+
+    def _load_sessions(self, ort, root, options, provider, device, decoder=None, names=('mel', 'encoder', 'decoder')):
         sessions = {}
-        for name in ('mel', 'encoder', 'decoder'):
+        for name in names:
             path = decoder if name == 'decoder' and decoder else root / (name + '.onnx')
             try:
                 sessions[name] = ort.InferenceSession(str(path), sess_options=options,
@@ -363,8 +414,17 @@ class VozEngine:
         rows = np.concatenate([item[0] for item in framed])
         mask = np.concatenate([item[1] for item in framed])
         bias = np.concatenate([item[2] for item in framed])
-        mel = self.run('mel', [rows, mask])[0]
-        projection = self.run('encoder', [mel, bias])[0]
+        projection = None
+        if self.gpu:
+            self.check()
+            try:
+                projection = self.gpu.run(rows, mask, bias)
+            except Exception:
+                logging.exception('The Voz Vulkan encoder failed; switching to ONNX Runtime.')
+                self._leave_vulkan()
+        if projection is None:
+            mel = self.run('mel', [rows, mask])[0]
+            projection = self.run('encoder', [mel, bias])[0]
         return [(projection[index, :, 0, :], framed[index][3]) for index in range(len(audios))]
 
     def decode(self, encoded):

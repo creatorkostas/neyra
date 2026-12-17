@@ -3,6 +3,7 @@ import math
 import sys
 import queue
 import json
+import os
 import time
 import shutil
 from pathlib import Path
@@ -210,6 +211,7 @@ class HistoryDashboard(QDialog):
     closed = Signal()
     companion_requested = Signal()
     update_check_requested = Signal()
+    voz_settings_changed = Signal()
     history_cleared = Signal()
     transcript_deleted = Signal(object)
     restore_data_requested = Signal(object)
@@ -639,7 +641,31 @@ class HistoryDashboard(QDialog):
         engine.addWidget(self.model_status_label)
         self.retry_model_button = QPushButton("Load / retry model")
         engine.addWidget(self.retry_model_button, 0, Qt.AlignmentFlag.AlignLeft)
-        engine.addWidget(QLabel("Voz runs in Python and downloads its model on first use. Both engines use the CPU."))
+        engine.addWidget(QLabel("Voz downloads its model on first use."))
+        from .voz import runtime_choices
+        self.voz_runtime_choice = DashboardComboBox()
+        self.voz_runtime_choice.setAccessibleName("Voz runtime")
+        for label, value in runtime_choices():
+            self.voz_runtime_choice.addItem(label, value)
+        self.voz_unload_choice = DashboardComboBox()
+        self.voz_unload_choice.setAccessibleName("Unload Voz when idle")
+        self.voz_unload_choice.setToolTip("Frees the memory Voz uses. It reloads when you start recording.")
+        for minutes in (0, 1, 5, 15, 30, 60):
+            label = "Unlimited (keep loaded)" if not minutes else f"{minutes} minute" + ("s" if minutes > 1 else "")
+            self.voz_unload_choice.addItem(label, str(minutes))
+        for label, choice, key, default in (("Voz runtime", self.voz_runtime_choice, "voz_runtime", "auto"),
+                                            ("Unload Voz after idle for", self.voz_unload_choice, "voz_unload_minutes", "0")):
+            choice.setCurrentIndex(max(0, choice.findData(str(self.settings.value(key, default)))))
+            choice.currentIndexChanged.connect(lambda _, choice=choice, key=key: (
+                self.settings.setValue(key, choice.currentData()), self.voz_settings_changed.emit()))
+            voz_row = QHBoxLayout()
+            voz_row.addWidget(QLabel(label))
+            voz_row.addWidget(choice, 1)
+            engine.addLayout(voz_row)
+        overrides = [name for name in ("NEYRA_VOZ_DEVICE", "NEYRA_VOZ_ONNX_PROVIDER") if os.environ.get(name)]
+        if overrides:
+            self.voz_runtime_choice.setEnabled(False)
+            self.voz_runtime_choice.setToolTip(f"Set by the {overrides[0]} environment variable.")
         attribution = QLabel('Voz is powered by <a href="https://desertant.com">Desert Ant Labs</a>.')
         attribution.setOpenExternalLinks(True)
         engine.addWidget(attribution)
@@ -1367,6 +1393,9 @@ class Assistant(QObject):
         if not tray_available:
             self.history.desktop_status.setText("This desktop has no system tray. Closing the dashboard will quit Neyra.")
         self.history.engine_choice.currentIndexChanged.connect(self.prepare_selected_engine)
+        self.history.voz_settings_changed.connect(self.apply_voz_settings)
+        # Also retries when the previous runtime could not load.
+        self.history.voz_runtime_choice.currentIndexChanged.connect(self.prepare_selected_engine)
         self.hotkeys = None
         self.hotkeys_available = False
         self.overlay.text = f"Hold {shortcut_label(self.history.shortcuts, 'dictation')} to dictate"
@@ -1389,6 +1418,7 @@ class Assistant(QObject):
         else:
             self.overlay.text = "Wayland: use tray menu; compositor shortcuts can be configured externally"
         self.history.shortcut_panel.apply_requested.connect(self.apply_shortcut_settings)
+        self.apply_voz_settings()
         self.prepare_selected_engine()
         self.update_controls()
         self.reminder_timer.start()
@@ -1458,6 +1488,10 @@ class Assistant(QObject):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self.app.quit()
+
+    def apply_voz_settings(self):
+        self.engine.configure_voz(self.history.voz_runtime_choice.currentData(),
+                                  int(self.history.voz_unload_choice.currentData()))
 
     def prepare_selected_engine(self, *_):
         if self.history.engine_choice.currentData() == "whistle":

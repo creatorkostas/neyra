@@ -99,7 +99,7 @@ def main():
     parser.add_argument('--runs', type=int, default=2)
     parser.add_argument('--model-dir', help='unpacked Voz onnx-fp16 directory (default: cached download)')
     parser.add_argument('--variants', help='comma-separated isolated variants: ' + ', '.join(VARIANTS))
-    parser.add_argument('--device', choices=['auto', 'cpu', 'gpu', 'webgpu'], help='provider override for --worker and the current environment')
+    parser.add_argument('--device', choices=['auto', 'cpu', 'gpu', 'webgpu', 'vulkan'], help='provider override for --worker and the current environment')
     parser.add_argument('--provider', help='explicit ONNX provider name for the current environment')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--keep', action='store_true', help='keep variant virtual environments')
