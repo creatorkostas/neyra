@@ -270,7 +270,7 @@ These settings apply to new recordings. Speaker labels and audio cleanup default
 
 Open a meeting to see its timestamped transcript and **Word timestamps** tab. The start and end cells indicate whether Align refined that boundary or kept Voz's timing. **Copy transcript** includes timestamps and enabled speaker labels. The meeting card menu also offers **Copy plain text**.
 
-Model weights download on first use and are cached by the SDK. The native SDK also contacts Desert Ant for license activation. Audio processing runs locally. See the runtime guide for network and licensing details.
+Model weights download on first use and are cached locally. Audio processing runs locally. When Voz or a meeting model loads, Neyra also contacts Desert Ant Labs for license activation; this sends no audio or transcripts. See [what is sent](docs/providers-and-python-voz.md#attribution).
 
 A failed processing attempt keeps the mixed recording in memory for **Retry processing**. You can disable an optional model before retrying, or choose **Discard recording**. Closing Neyra discards that unsaved recording. Successful processing removes temporary audio files; existing saved notes cannot be reprocessed without their audio.
 

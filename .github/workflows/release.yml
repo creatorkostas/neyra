@@ -36,7 +36,7 @@ jobs:
           - os: ubuntu-22.04
             artifact: Neyra-Linux-x86_64
             mode: --onefile
-          - os: macos-14
+          - os: macos-15
             artifact: Neyra-macOS-AppleSilicon
             mode: --standalone
     steps:

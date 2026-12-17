@@ -174,9 +174,14 @@ remains under the Desert Ant Labs Source-Available License; see
 `packaging/licenses/DesertAnt-LICENSE.md`. It is an exception to the repository's
 MIT license. Model downloads retain upstream terms.
 
-Neyra performs no install reporting, license activation, or other calls to Desert
-Ant Labs servers. Transcription and model downloads are the only network use, and
-model downloads already require an explicit first-use fetch.
+When Voz or a meeting model (Align, Who, Clear, or Gist) loads, `neyra/model_usage.py`
+requests and activates a license from Desert Ant Labs at `events.desertant.com`. The
+request contains a random install ID, the model name and version, the SDK name and
+version, the platform value `server`, and the app ID. It contains no audio,
+transcripts, or device details. The install ID and license are stored locally, and a
+valid, activated license is reused without another request. Failed requests are
+retried in the background and never block transcription, so Voz works offline once
+its model is downloaded.
 
 Upstream code inspected: `Desert-Ant-Labs/desert-ant-core` commit
 `541a9ce4a148e9308a99f1edbfd927906394b686`, especially `Sources/Voz/Pipeline.swift`,
