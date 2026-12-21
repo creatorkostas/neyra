@@ -38,6 +38,13 @@ class BuildPackagingTests(unittest.TestCase):
             build.main()
         return run.call_args.args
 
+    def test_windows_bundles_generated_litert_schemas_as_bytecode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            command = self.build_command(Path(folder), "win32")
+            self.assertIn("--include-package=ai_edge_litert", command)
+            for schema in ("descriptor_pb2", "schema_py_generated"):
+                self.assertIn(f"--noinclude-custom-mode=ai_edge_litert.{schema}:bytecode", command)
+
     def test_native_onnx_libraries_are_not_also_included_as_package_data(self):
         with tempfile.TemporaryDirectory() as folder:
             for platform in ("linux", "darwin", "win32"):

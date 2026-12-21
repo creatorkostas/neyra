@@ -98,7 +98,12 @@ def main():
             option = "--include-data-dir" if folder == "model" else "--include-raw-dir"
             command.append(f"{option}={ASSETS / folder}=assets/{folder}")
     if is_win:
-        command.append("--windows-console-mode=disable")
+        # MSVC can exhaust its heap optimizing LiteRT's generated schemas on CI.
+        command.extend([
+            "--windows-console-mode=disable",
+            "--noinclude-custom-mode=ai_edge_litert.descriptor_pb2:bytecode",
+            "--noinclude-custom-mode=ai_edge_litert.schema_py_generated:bytecode",
+        ])
     elif sys.platform == "darwin":
         command.extend([
             "--macos-create-app-bundle",
