@@ -43,5 +43,8 @@ class SystemAudioRecorder:
                 raise RuntimeError("System audio capture did not stop cleanly")
         if self.error:
             raise RuntimeError(f"System audio capture failed: {self.error}") from self.error
+        return self.captured_audio()
+
+    def captured_audio(self):
         chunks, self.chunks = self.chunks, []
         return np.concatenate(chunks) if chunks else np.empty(0, dtype=np.float32)

@@ -1,7 +1,7 @@
 """Build one-file or standalone executables with bundled offline Whistle assets."""
 import argparse
 import os
-import shutil
+import zipfile
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +16,23 @@ def run(*args):
 def needle(*args):
     run(sys.executable, "-c", "from needle.cli import main; main()", *args)
 
+def fetch_engine(engine):
+    from huggingface_hub import hf_hub_download
+    from needle.agent import fetch
+
+    # The publisher removed the Python wheels from main after this revision.
+    tag = fetch._platform_tag()
+    wheel = fetch.engine_wheel(fetch.engine_version(3), tag, generation=3)
+    path = hf_hub_download(
+        repo_id=fetch.engine_repo(3), filename=wheel,
+        revision="d6c7d6a2e9655505e0f8e23339356dd1705900eb",
+    )
+    library = Path(fetch.lib_name(3, tag))
+    with zipfile.ZipFile(path) as archive:
+        data = archive.read(f"needle/{library.stem}3{library.suffix}")
+    (engine / library).write_bytes(data)
+
+
 def prepare_assets():
     model = ASSETS / "model"
     engine = ASSETS / "engine"
@@ -26,7 +43,7 @@ def prepare_assets():
     if not list(model.rglob("needle3.cact")):
         needle("download", "needle3", "--out", model)
     if not any(x.is_file() and ("needle" in x.name.lower()) and x.suffix.lower() in (".so", ".dll", ".dylib") for x in engine.rglob("*")):
-        needle("fetch", "--out", engine)
+        fetch_engine(engine)
     from neyra.bundled import configure_bundled_runtime
     configure_bundled_runtime()
     print("Bundled engine:", os.environ["NEEDLE3_LIB_PATH"])

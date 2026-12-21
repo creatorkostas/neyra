@@ -3,6 +3,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +12,24 @@ from scripts import build
 
 
 class BuildPackagingTests(unittest.TestCase):
+    def test_pinned_engine_wheel_for_each_release_platform(self):
+        for tag, suffix in (("win_amd64", ".dll"), ("macosx_11_0_arm64", ".dylib"),
+                            ("manylinux2014_x86_64", ".so")):
+            with self.subTest(tag=tag), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                wheel = root / "engine.whl"
+                with zipfile.ZipFile(wheel, "w") as archive:
+                    archive.writestr(f"needle/libneedle3{suffix}", b"native library")
+                with patch("needle.agent.fetch._platform_tag", return_value=tag), \
+                        patch("huggingface_hub.hf_hub_download", return_value=wheel) as download:
+                    build.fetch_engine(root)
+                download.assert_called_once_with(
+                    repo_id="Cactus-Compute/needle3",
+                    filename=f"python/cactus_needle-3.3.2-py3-none-{tag}.whl",
+                    revision="d6c7d6a2e9655505e0f8e23339356dd1705900eb",
+                )
+                self.assertEqual((root / f"libneedle{suffix}").read_bytes(), b"native library")
+
     def build_command(self, root, platform):
         mode = "--standalone" if platform == "darwin" else "--onefile"
         with patch.object(build, "ROOT", root), patch.object(build, "ASSETS", root / "assets"), \

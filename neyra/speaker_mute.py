@@ -166,11 +166,17 @@ class SpeakerMute:
         self._lock = threading.Lock()
         self._closed = False
         self._thread = None
+        self._pending_restore = threading.Event()
+        self._refresh_queued = False
 
     def _submit(self, action):
         with self._lock:
             if self._closed:
                 return
+            if action == "refresh":
+                if self._thread is None or self._refresh_queued:
+                    return
+                self._refresh_queued = True
             if action == "close":
                 self._closed = True
             self._queue.put(action)
@@ -184,6 +190,13 @@ class SpeakerMute:
     def end(self):
         self._submit("end")
 
+    def refresh(self):
+        self._submit("refresh")
+
+    @property
+    def needs_restore(self):
+        return self._pending_restore.is_set()
+
     def close(self):
         self._submit("close")
 
@@ -196,21 +209,29 @@ class SpeakerMute:
 
     def _work(self):
         output = None
-        saved = None
+        saved = []
         active = False
 
         def restore():
-            nonlocal saved
-            if saved is None:
-                return True
-            for _ in range(2):
-                try:
-                    output.set_muted(*saved)
-                    saved = None
-                    return True
-                except Exception as exc:
-                    self._error(exc)
-            return False
+            remaining = []
+            for state in saved:
+                for attempt in range(2):
+                    try:
+                        output.set_muted(*state)
+                        break
+                    except Exception as exc:
+                        self._error(exc)
+                        if attempt == 1:
+                            remaining.append(state)
+            saved[:] = remaining
+            self._pending_restore.set() if remaining else self._pending_restore.clear()
+
+        def mute_current():
+            state = output.snapshot()
+            if not any(old[0] == state[0] for old in saved):
+                saved.append(state)
+            if not state[1]:
+                output.set_muted(state[0], True)
 
         while True:
             action = self._queue.get()
@@ -218,13 +239,16 @@ class SpeakerMute:
                 if action == "begin":
                     if active:
                         continue
-                    if not restore():
-                        continue
-                    output = _output()
-                    saved = output.snapshot()
-                    if not saved[1]:
-                        output.set_muted(saved[0], True)
+                    restore()
+                    if output is None:
+                        output = _output()
+                    mute_current()
                     active = True
+                elif action == "refresh":
+                    if active:
+                        mute_current()
+                    else:
+                        restore()
                 else:
                     active = False
                     restore()
@@ -234,4 +258,7 @@ class SpeakerMute:
                 self._error(exc)
                 restore()
             finally:
+                if action == "refresh":
+                    with self._lock:
+                        self._refresh_queued = False
                 self._queue.task_done()

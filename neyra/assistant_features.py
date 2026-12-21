@@ -40,6 +40,7 @@ class BackgroundTask(QObject):
         self.running = False
         self.closing = False
         self._run_id = 0
+        self.before_delivery = None
         self._result.connect(self._deliver_result)
         self._failure.connect(self._deliver_failure)
         self._delta.connect(self._deliver_delta)
@@ -49,6 +50,8 @@ class BackgroundTask(QObject):
         return not self.closing and self.running and run_id == self._run_id
 
     def _deliver_result(self, run_id, value):
+        if self.before_delivery:
+            self.before_delivery()
         if self._current(run_id):
             self.done.emit(value)
 
@@ -57,6 +60,8 @@ class BackgroundTask(QObject):
             self.failed.emit(value)
 
     def _deliver_delta(self, run_id, value):
+        if self.before_delivery:
+            self.before_delivery()
         if self._current(run_id) and not self.cancelled.is_set():
             self.delta.emit(value)
 

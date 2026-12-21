@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 from .meeting import MeetingModels, validated_words, label_words, suggested_title
+from .whistle_runtime import WHISTLE_LOCK
 
 LANGUAGE = "en"
 SAMPLE_RATE = 16_000
@@ -98,9 +99,10 @@ class Transcriber(QObject):
             def load():
                 try:
                     from neyra.bundled import configure_bundled_runtime
-                    configure_bundled_runtime()
-                    import needle
-                    needle.Whistle()
+                    with WHISTLE_LOCK:
+                        configure_bundled_runtime()
+                        import needle
+                        needle.Whistle()
                     self.model_status.emit("whistle", "ready", "Whistle is ready. English recognition runs on your PC.", 100)
                 except Exception as exc:
                     self._whistle_load_error = exc
@@ -215,7 +217,8 @@ class Transcriber(QObject):
                     result = self._run_voz(chunks, meeting_options=meeting_options)
                 else:
                     self._wait_for_whistle()
-                    result = self._run_whistle(chunks, keywords)
+                    with WHISTLE_LOCK:
+                        result = self._run_whistle(chunks, keywords)
             except Exception as exc:
                 failure = f"{type(exc).__name__}: {exc}"
             finally:

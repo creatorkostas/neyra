@@ -13,6 +13,9 @@ from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, Signal, QSize, QSettings
 from PySide6.QtGui import QColor, QPainter, QPen, QAction, QLinearGradient
 from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget, QPushButton, QFrame, QStackedWidget, QLineEdit, QTableWidget, QTableWidgetItem, QMessageBox, QAbstractItemView, QCheckBox, QScrollArea, QFileDialog
 from .audio import Microphone, input_devices
+from .audio_monitor import AudioMonitor
+from .handsfree_control import HandsFreeController
+from .handsfree import DEFAULT_WAKE_PHRASE
 from .stt import Transcriber
 from .desktop import insert_text, is_wayland
 from .speaker_mute import SpeakerMute
@@ -734,6 +737,41 @@ class HistoryDashboard(QDialog):
         self.clear_conversation_button = QPushButton("Clear conversation")
         spoken.addWidget(self.clear_conversation_button, 0, Qt.AlignmentFlag.AlignLeft)
 
+        hands_free = card("Hands-free assistant", "Say the wake phrase, then your request. Pause to send it automatically.")
+        self.hands_free_toggle = QCheckBox("Always listen for a wake phrase")
+        self.hands_free_toggle.setChecked(self.settings.value("hands_free_enabled", False, type=bool))
+        hands_free.addWidget(self.hands_free_toggle)
+        wake_row = QHBoxLayout()
+        wake_row.addWidget(QLabel("Wake phrase"))
+        saved_phrase = self.settings.value("wake_phrase", DEFAULT_WAKE_PHRASE)
+        self.wake_phrase_input = QLineEdit(saved_phrase if isinstance(saved_phrase, str) else DEFAULT_WAKE_PHRASE)
+        self.wake_phrase_input.setMaxLength(64)
+        self.wake_phrase_input.setAccessibleName("English wake phrase")
+        wake_row.addWidget(self.wake_phrase_input, 1)
+        hands_free.addLayout(wake_row)
+        pause_row = QHBoxLayout()
+        pause_row.addWidget(QLabel("Pause before sending"))
+        self.hands_free_pause = DashboardComboBox()
+        self.hands_free_pause.setAccessibleName("Hands-free pause before sending")
+        for seconds in (1.0, 1.5, 2.0, 3.0):
+            self.hands_free_pause.addItem(f"{seconds:g} seconds", seconds)
+        try:
+            saved_pause = float(self.settings.value("hands_free_pause", 1.5))
+        except (TypeError, ValueError):
+            saved_pause = 1.5
+        pause_index = self.hands_free_pause.findData(saved_pause)
+        self.hands_free_pause.setCurrentIndex(pause_index if pause_index >= 0 else 1)
+        pause_row.addWidget(self.hands_free_pause)
+        pause_row.addStretch()
+        hands_free.addLayout(pause_row)
+        self.hands_free_status = QLabel("Off. Wake detection runs locally and does not save ambient speech. Anyone nearby can use the wake phrase.")
+        self.hands_free_status.setObjectName("settingStatus")
+        self.hands_free_status.setWordWrap(True)
+        self.hands_free_status.setTextFormat(Qt.TextFormat.PlainText)
+        hands_free.addWidget(self.hands_free_status)
+        self.hands_free_retry_button = QPushButton("Restart listening")
+        hands_free.addWidget(self.hands_free_retry_button, 0, Qt.AlignmentFlag.AlignLeft)
+
         account_usage = card("ChatGPT account", "Current plan limits are managed by ChatGPT.")
         self.account_five_hour_usage = QLabel("5-hour · Not connected")
         self.account_weekly_usage = QLabel("Weekly · Not connected")
@@ -1293,6 +1331,8 @@ class Assistant(QObject):
         self.recording_started = 0
         self._pending_paste = ""
         self._paste_on_complete = True
+        self._audio_interruption = ""
+        self._hands_free_turn = False
         self.mic_test = None
         self.reminder_command_time = None
         self.notification_alerts = []
@@ -1368,6 +1408,10 @@ class Assistant(QObject):
         menu = self.tray_menu = QMenu()
         self.tray_status = menu.addAction("Ready to dictate")
         self.tray_status.setEnabled(False)
+        self.hands_free_action = menu.addAction("Hands-free listening")
+        self.hands_free_action.setCheckable(True)
+        self.hands_free_action.setChecked(self.history.hands_free_toggle.isChecked())
+        self.hands_free_action.toggled.connect(self.history.hands_free_toggle.setChecked)
         menu.addSeparator()
         for title, action in [("Start dictation", self.toggle), ("Speak a reminder", self.toggle_reminder), ("Speak a command", self.toggle_assistant), ("Assistant", self.assistant_features.show), ("Reminders", self.show_reminders), ("Stop Notetaker", self.stop_notetaker), ("Android companion", self.companion.show), ("Open Neyra", self.show_history), ("Copy last transcript", self.copy_last), ("Settings", self.show_settings), ("Check for updates (.update)", lambda: self.check_for_updates(manual=True)), ("Quit Neyra", self.quit)]:
             item = QAction(title, menu)
@@ -1423,6 +1467,16 @@ class Assistant(QObject):
         self.update_controls()
         self.reminder_timer.start()
         QTimer.singleShot(0, self.check_reminders)
+        self.audio_monitor = AudioMonitor(self)
+        self.audio_monitor.inputs_changed.connect(self.audio_inputs_changed)
+        self.audio_monitor.outputs_changed.connect(self.audio_outputs_changed)
+        self.audio_monitor.resumed.connect(self.audio_resumed)
+        self.audio_monitor.tick.connect(self.check_audio_health)
+        self.audio_monitor.refreshed.connect(self.history.refresh_microphones)
+        self.audio_monitor.failed.connect(self.history.mic_status.setText)
+        self.assistant_features.job.before_delivery = self.audio_monitor.check_resume
+        self.handsfree = HandsFreeController(self)
+        QTimer.singleShot(0, self.handsfree.manage)
         if is_packaged():
             QTimer.singleShot(8000, lambda: self.check_for_updates(manual=False))
 
@@ -1558,6 +1612,9 @@ class Assistant(QObject):
             self.quit()
 
     def create_microphone(self, chunks, level):
+        if self.audio_monitor.pending or self.audio_monitor.refreshing:
+            raise RuntimeError("Audio devices are updating. Try recording again in a moment.")
+        self.history.refresh_microphones()
         device = self.history.selected_microphone()
         return Microphone(chunks, level) if device is None else Microphone(chunks, level, device=device)
 
@@ -1567,6 +1624,7 @@ class Assistant(QObject):
             return
         if self.recording or self.notetaker_active or self.processing:
             return
+        self.handsfree.pause()
         try:
             self.mic_test = self.create_microphone(None, self.level_changed.emit)
             self.mic_test.start()
@@ -1589,7 +1647,75 @@ class Assistant(QObject):
 
     def refresh_microphones(self):
         self.stop_microphone_test()
-        self.history.refresh_microphones()
+        self.audio_monitor.request_refresh()
+        self.history.mic_status.setText("Refreshing audio devices...")
+
+    def check_audio_health(self):
+        if self.closing:
+            return
+        if self.speaker_mute.needs_restore is True:
+            self.speaker_mute.refresh()
+        for microphone in (self.mic_test, self.recorder if self.recording else None,
+                           self.notetaker_mic if self.notetaker_active else None):
+            if microphone:
+                message = microphone.check_health()
+                if isinstance(message, str) and message:
+                    self.audio_monitor.request_refresh()
+                    self.interrupt_audio_capture(message)
+                    break
+        if self.notetaker_active and self.system_audio and isinstance(self.system_audio.error, Exception):
+            self.audio_monitor.request_refresh()
+            self.interrupt_audio_capture("Meeting audio input was interrupted.")
+
+    def audio_inputs_changed(self, removed, default_changed):
+        if self.closing:
+            return
+        using_default = self.history.mic_choice.currentData() is None
+        if default_changed and using_default:
+            self.interrupt_audio_capture("The microphone connection changed. Start a new recording when it is ready.")
+        elif removed:
+            self.check_audio_health()
+
+    def audio_outputs_changed(self):
+        if self.closing:
+            return
+        self.assistant_features.stop_speech()
+        self.speaker_mute.refresh()
+        if self.notetaker_active:
+            self.interrupt_audio_capture("The meeting output device changed. Available audio has been kept.")
+        self.history.desktop_status.setText("Audio output changed. New spoken answers will use the current system output.")
+
+    def audio_resumed(self):
+        if self.closing:
+            return
+        self._pending_paste = ""
+        self.paste_timer.stop()
+        self._paste_on_complete = False
+        self.assistant_features.interrupt_voice()
+        self.speaker_mute.end()
+        if self.processing and self.active_mode in ("assistant", "reminder"):
+            self._discard_assistant_transcript = True
+            self._audio_interruption = "Audio was interrupted by sleep or a long system pause. Repeat your command."
+        self.interrupt_audio_capture("Audio was interrupted by sleep or a long system pause. Start a new recording.")
+
+    def interrupt_audio_capture(self, message):
+        if self.closing:
+            return
+        if self.mic_test:
+            self.stop_microphone_test()
+            self.history.mic_status.setText(message)
+        if self.recording:
+            self._audio_interruption = message
+            self._paste_on_complete = False
+            if self.active_mode in ("assistant", "reminder"):
+                self._discard_assistant_transcript = True
+            self.stop()
+            self.history.capture.detail.setText(message + " Finishing the captured audio.")
+        if self.notetaker_active:
+            self._meeting_capture_warnings.append(message)
+            self.stop_notetaker()
+        self.speaker_mute.end()
+        self.history.status_label.setText(message)
 
     def update_controls(self, message=None):
         busy = self.recording or self.processing or self.notetaker_active
@@ -1620,9 +1746,11 @@ class Assistant(QObject):
         if self.active_mode == "assistant" and (self.recording or self.processing):
             label = "Listening for a command" if self.recording else "Transcribing command"
             self.history.capture.title.setText(label)
-            self.history.capture.detail.setText(f"Release {shortcut_label(self.history.shortcuts, 'assistant')} when you finish speaking.")
+            self.history.capture.detail.setText("Pause when you finish speaking to send your request." if self._hands_free_turn else f"Release {shortcut_label(self.history.shortcuts, 'assistant')} when you finish speaking.")
         self.tray_status.setText(label)
         self.tray.setToolTip(f"Neyra · {label}")
+        if hasattr(self, "handsfree") and self.history.hands_free_toggle.isChecked() and not busy:
+            self.handsfree.sync_status()
 
     def dashboard_closed(self):
         self.stop_microphone_test()
@@ -1860,7 +1988,7 @@ class Assistant(QObject):
             self.speaker_mute.end()
 
     @Slot()
-    def start(self, mode="dictation"):
+    def start(self, mode="dictation", *, hands_free_id=None):
         if self.closing or self.recording or self.notetaker_active:
             return
         if self.processing:
@@ -1872,6 +2000,8 @@ class Assistant(QObject):
             self.overlay.show()
             return
         self._pending_paste = ""
+        if hands_free_id is None:
+            self.handsfree.pause()
         self.paste_timer.stop()
         self.feedback_timer.stop()
         self.assistant_overlay_timer.stop()
@@ -1881,6 +2011,8 @@ class Assistant(QObject):
         else:
             self.assistant_features.stop_speech()
         self.active_mode = mode
+        self._hands_free_turn = hands_free_id is not None
+        self._audio_interruption = ""
         self._discard_assistant_transcript = False
         self.overlay.set_plain_mode()
         self.reminder_command_time = None
@@ -1888,14 +2020,17 @@ class Assistant(QObject):
         self.overlay.state = "Reminder" if mode == "reminder" else "Listening"
         self.overlay.text = 'Say "remind me in an hour to..."' if mode == "reminder" else "Speak now..."
         if mode == "assistant":
-            self.overlay.set_assistant_state("Listening", "Speak naturally. Release the keys when you finish.")
+            self.overlay.set_assistant_state("Listening", "Speak naturally. Pause when you finish." if self._hands_free_turn else "Speak naturally. Release the keys when you finish.")
         self.overlay.show()
         chunks = queue.Queue()
         try:
-            self.recorder = self.create_microphone(chunks, self.level_changed.emit)
+            self.recorder = self.handsfree.handoff(hands_free_id, chunks) if self._hands_free_turn else self.create_microphone(chunks, self.level_changed.emit)
+            if self._hands_free_turn:
+                self.recorder.level = self.level_changed.emit
             if self.history.mute_while_speaking_toggle.isChecked():
                 self.speaker_mute.begin()
-            self.recorder.start()
+            if not self._hands_free_turn:
+                self.recorder.start()
             self.recording = True
             self.recording_started = time.monotonic()
             self.history.status_label.setText("Listening...")
@@ -1925,7 +2060,11 @@ class Assistant(QObject):
         try:
             self.recorder.stop()
         except Exception as exc:
-            self.error(str(exc))
+            self._audio_interruption = self._audio_interruption or f"Microphone interrupted: {exc}"
+            self._paste_on_complete = False
+            if self.active_mode in ("assistant", "reminder"):
+                self._discard_assistant_transcript = True
+            self.history.status_label.setText(self._audio_interruption)
         finally:
             self.speaker_mute.end()
 
@@ -1961,18 +2100,28 @@ class Assistant(QObject):
             return
         if self.closing:
             return
+        self.audio_monitor.check_resume()
         self.processing = False
         self.history.input_meter.reset()
         if self._discard_assistant_transcript:
             self._discard_assistant_transcript = False
+            self._hands_free_turn = False
             self.active_mode = "dictation"
             self.update_controls()
-            self.history.status_label.setText("Assistant cancelled")
+            self.history.status_label.setText(self._audio_interruption or "Assistant cancelled")
+            if self._audio_interruption:
+                self.history.capture.set_session("error", self._audio_interruption)
+            self._audio_interruption = ""
             return
         if self.active_mode == "assistant":
+            hands_free_turn, self._hands_free_turn = self._hands_free_turn, False
             self.active_mode = "dictation"
             self.update_controls()
             self.history.status_label.setText("Ready to dictate")
+            if hands_free_turn:
+                text = self.handsfree.completed(text)
+                if text is None:
+                    return
             self.assistant_features.command(text, now=self.reminder_command_time, spoken=True)
             return
         if self.active_mode == "reminder":
@@ -2007,6 +2156,11 @@ class Assistant(QObject):
             if self._paste_on_complete:
                 self._pending_paste = text
                 self.paste_timer.start()
+        if self._audio_interruption:
+            message = self._audio_interruption + (" Captured text is available in Notes and on the clipboard." if text else " No text was captured.")
+            self.history.status_label.setText(message)
+            self.history.capture.set_session("error", message)
+            self._audio_interruption = ""
 
     @Slot()
     def paste_when_released(self):
@@ -2026,6 +2180,7 @@ class Assistant(QObject):
         if self.closing or self.notetaker_active or self.recording or self.processing or self._meeting_audio is not None:
             return
         try:
+            self.handsfree.pause()
             self.stop_microphone_test()
             self.assistant_features.stop_speech()
             bridge_path()
@@ -2084,6 +2239,10 @@ class Assistant(QObject):
                         system = result
                 except Exception as exc:
                     errors.append(str(exc))
+                    if recorder is self.system_audio:
+                        available = recorder.captured_audio()
+                        if isinstance(available, np.ndarray):
+                            system = available
         return system, errors
 
     def stop_notetaker(self):
@@ -2113,7 +2272,7 @@ class Assistant(QObject):
                 mixed[:len(system)] += system * 0.5
             self._meeting_audio = mixed
             if errors:
-                self._meeting_capture_warnings = ["Capture error: " + "; ".join(errors) + ". Some audio may be missing."]
+                self._meeting_capture_warnings.append("Capture error: " + "; ".join(errors) + ". Some audio may be missing.")
                 self.history.set_meeting_state("idle", self._meeting_capture_warnings[0] + " Available audio is kept for Retry processing.")
                 self.history.notetaker.set_recovery(True)
                 self.update_controls()
@@ -2134,18 +2293,24 @@ class Assistant(QObject):
         if self.closing:
             return
         self.speaker_mute.end()
+        self._hands_free_turn = False
+        if self.recorder and self.recorder.stream:
+            try:
+                self.recorder.stop()
+            except Exception as exc:
+                message += f"; microphone cleanup: {exc}"
         if self._discard_assistant_transcript:
             self._discard_assistant_transcript = False
             self.processing = False
             self.recording = False
             self.active_mode = "dictation"
             self.update_controls()
+            self.history.status_label.setText(self._audio_interruption or message)
+            self._audio_interruption = ""
             return
-        if self.recorder and self.recorder.stream:
-            try:
-                self.recorder.stop()
-            except Exception as exc:
-                message += f"; microphone cleanup: {exc}"
+        if self._audio_interruption:
+            message = self._audio_interruption + " " + message
+            self._audio_interruption = ""
         self.processing = False
         self.recording = False
         if self.active_mode == "reminder":
@@ -2191,6 +2356,8 @@ class Assistant(QObject):
         if self.closing:
             return
         self.closing = True
+        self.handsfree.close()
+        self.audio_monitor.close()
         self.assistant_overlay_timer.stop()
         self.companion.close()
         self.assistant_features.cleanup()

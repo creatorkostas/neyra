@@ -13,6 +13,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from .audio_runtime import stream_scope, resample_audio, inventory_lock
 
 
 VOICE = "en_US-lessac-medium"
@@ -150,39 +151,64 @@ def _play(chunk, cancel):
     _check_cancel(cancel)
     if chunk.sample_width != 2 or chunk.sample_channels != 1 or not 8000 <= chunk.sample_rate <= 96000:
         raise ValueError("Piper returned an unsupported audio format.")
-    data = memoryview(chunk.audio_int16_bytes)
-    if len(data) > chunk.sample_rate * 2 * 120:
+    original = chunk.audio_int16_bytes
+    if len(original) > chunk.sample_rate * 2 * 120:
         raise ValueError("Piper returned an oversized audio chunk.")
-    position = 0
-    finished = threading.Event()
 
-    def callback(outdata, frames, timing, status):
-        nonlocal position
-        if cancel.is_set():
-            raise sd.CallbackAbort
-        count = min(len(outdata), len(data) - position)
-        outdata[:count] = data[position:position + count]
-        outdata[count:] = bytes(len(outdata) - count)
-        position += count
-        if position >= len(data):
-            raise sd.CallbackStop
+    def play(rate):
+        data = memoryview(original)
+        if rate != chunk.sample_rate:
+            import numpy as np
+            samples = np.frombuffer(original, dtype="<i2").astype(np.float32) / 32768
+            samples = resample_audio(samples, chunk.sample_rate, rate)
+            data = memoryview((np.clip(samples, -1, 32767 / 32768) * 32768).astype("<i2").tobytes())
+        position = 0
+        last_callback = time.monotonic()
+        finished = threading.Event()
 
-    stream = sd.RawOutputStream(samplerate=chunk.sample_rate, channels=1, dtype="int16", blocksize=1024,
-                                callback=callback, finished_callback=finished.set)
+        def callback(outdata, frames, timing, status):
+            nonlocal position, last_callback
+            last_callback = time.monotonic()
+            if cancel.is_set():
+                raise sd.CallbackAbort
+            count = min(len(outdata), len(data) - position)
+            outdata[:count] = data[position:position + count]
+            outdata[count:] = bytes(len(outdata) - count)
+            position += count
+            if position >= len(data):
+                raise sd.CallbackStop
+
+        with stream_scope(sd.RawOutputStream, samplerate=rate, channels=1, dtype="int16", blocksize=1024,
+                          callback=callback, finished_callback=finished.set) as stream:
+            started = False
+            try:
+                stream.start()
+                started = True
+                deadline = time.monotonic() + len(data) / (rate * 2) + 3
+                while not finished.wait(0.03):
+                    if cancel.is_set():
+                        break
+                    if time.monotonic() - last_callback > 3 or not stream.active:
+                        raise RuntimeError("The audio output stopped. Check your speakers, then ask again.")
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Piper audio playback did not finish.")
+                if not cancel.is_set() and position < len(data):
+                    raise RuntimeError("The audio output disconnected before the answer finished.")
+            finally:
+                if started and (cancel.is_set() or position < len(data)):
+                    stream.abort()
+
     try:
-        stream.start()
-        deadline = time.monotonic() + len(data) / (chunk.sample_rate * 2) + 3
-        while not finished.wait(0.03):
-            if cancel.is_set():
-                break
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Piper audio playback did not finish.")
-    finally:
-        try:
-            if cancel.is_set():
-                stream.abort()
-        finally:
-            stream.close()
+        play(chunk.sample_rate)
+    except Exception as exc:
+        if -9997 not in exc.args and "invalid sample rate" not in str(exc).lower():
+            raise
+        _check_cancel(cancel)
+        with inventory_lock:
+            rate = float(sd.query_devices(kind="output")["default_samplerate"])
+        if rate == chunk.sample_rate or not 8000 <= rate <= 192000:
+            raise
+        play(rate)
     _check_cancel(cancel)
 
 
