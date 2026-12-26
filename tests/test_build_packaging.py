@@ -30,20 +30,31 @@ class BuildPackagingTests(unittest.TestCase):
                 )
                 self.assertEqual((root / f"libneedle{suffix}").read_bytes(), b"native library")
 
-    def build_command(self, root, platform):
+    def build_command(self, root, platform, *options):
         mode = "--standalone" if platform == "darwin" else "--onefile"
         with patch.object(build, "ROOT", root), patch.object(build, "ASSETS", root / "assets"), \
                 patch.object(build, "run") as run, patch("neyra.bundled.configure_bundled_runtime"), \
-                patch.object(sys, "platform", platform), patch.object(sys, "argv", ["build.py", mode, "--skip-download"]):
+                patch.object(sys, "platform", platform), patch.object(sys, "argv", ["build.py", mode, "--skip-download", *options]):
             build.main()
         return run.call_args.args
 
-    def test_windows_bundles_generated_litert_schemas_as_bytecode(self):
+    def test_compiler_parallelism(self):
         with tempfile.TemporaryDirectory() as folder:
-            command = self.build_command(Path(folder), "win32")
-            self.assertIn("--include-package=ai_edge_litert", command)
-            for schema in ("descriptor_pb2", "schema_py_generated"):
-                self.assertIn(f"--noinclude-custom-mode=ai_edge_litert.{schema}:bytecode", command)
+            for cores, options, expected in [(None, (), 1), (2, (), 2), (16, (), 4),
+                                             (8, ("--jobs=1",), 1), (8, ("--jobs=-2",), -2)]:
+                with self.subTest(cores=cores, options=options), patch.object(build.os, "cpu_count", return_value=cores):
+                    command = self.build_command(Path(folder), "linux", *options)
+                    self.assertEqual([arg for arg in command if arg.startswith("--jobs=")], [f"--jobs={expected}"])
+
+    def test_bundles_generated_schemas_and_onnx_helpers_as_bytecode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for platform in ("linux", "darwin", "win32"):
+                command = self.build_command(Path(folder), platform)
+                self.assertIn("--include-package=ai_edge_litert", command)
+                for module in ("ai_edge_litert.descriptor_pb2", "ai_edge_litert.schema_py_generated",
+                               "onnx.backend", "onnx.reference", "onnxruntime.transformers",
+                               "onnxruntime.quantization", "onnxruntime.tools"):
+                    self.assertIn(f"--noinclude-custom-mode={module}:bytecode", command)
 
     def test_native_onnx_libraries_are_not_also_included_as_package_data(self):
         with tempfile.TemporaryDirectory() as folder:

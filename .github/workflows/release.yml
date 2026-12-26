@@ -47,7 +47,19 @@ jobs:
           enable-cache: true
       - name: Install Linux build tools
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y build-essential patchelf
+        run: sudo apt-get update && sudo apt-get install -y build-essential patchelf ccache
+      - name: Install macOS compiler cache
+        if: runner.os == 'macOS'
+        run: command -v ccache || brew install ccache
+      - name: Cache Nuitka compiler outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/nuitka/ccache
+            ${{ runner.temp }}/nuitka/clcache
+          key: nuitka-v1-${{ matrix.os }}-${{ runner.arch }}-py312-${{ hashFiles('uv.lock', 'scripts/build.py') }}
+          restore-keys: |
+            nuitka-v1-${{ matrix.os }}-${{ runner.arch }}-py312-
       - name: Install project and build dependencies
         run: uv sync --locked --extra build --no-dev
       - name: Check installed Piper runtime
@@ -59,6 +71,9 @@ jobs:
       - name: Check installed Voz runtime
         run: uv run --no-dev --locked python scripts/check_voz.py
       - name: Build executable
+        env:
+          NUITKA_CACHE_DIR: ${{ runner.temp }}/nuitka
+          CCACHE_MAXSIZE: 1G
         run: uv run --no-dev --locked --extra build python scripts/build.py ${{ matrix.mode }}
       - name: Package Linux executable
         if: runner.os == 'Linux'
@@ -77,6 +92,7 @@ jobs:
         run: uv run --no-dev --locked python scripts/check_release.py macos dist/Neyra-macOS-AppleSilicon.zip
       - uses: actions/upload-artifact@v7
         with:
+          compression-level: 0
           name: ${{ matrix.artifact }}
           path: ${{ runner.os == 'Windows' && 'dist/Neyra.exe' || (runner.os == 'macOS' && 'dist/Neyra-macOS-AppleSilicon.zip' || 'dist/Neyra-Linux-x86_64.tar.gz') }}
           if-no-files-found: error

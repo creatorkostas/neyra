@@ -55,7 +55,10 @@ def main():
     mode.add_argument("--onefile", action="store_true", help="Single self-extracting executable (default)")
     mode.add_argument("--standalone", action="store_true", help="Directory distribution, useful for debugging")
     parser.add_argument("--skip-download", action="store_true", help="Use previously downloaded assets")
-    parser.add_argument("--jobs", type=int, help="Parallel compiler jobs (default: all CPU cores; negative: leave that many cores free)")
+    # --low-memory otherwise serializes compilation. Keep its lighter onefile
+    # compression and cap concurrency for memory-heavy generated C files.
+    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1),
+                        help="Parallel compiler jobs (default: up to 4 cores; negative: leave that many cores free)")
     args = parser.parse_args()
     if args.jobs == 0:
         parser.error("--jobs must be a nonzero integer")
@@ -69,6 +72,8 @@ def main():
     command = [sys.executable, "-m", "nuitka",
         "--standalone" if args.standalone else "--onefile",
         "--low-memory",
+        f"--jobs={args.jobs}",
+        "--lto=no",
         "--enable-plugin=pyside6",
         "--include-package=piper",
         "--include-package-data=piper",
@@ -79,6 +84,15 @@ def main():
         "--include-package=filelock",
         # Rewrites the Voz decoder for dynamic lanes at first use.
         "--include-package=onnx",
+        # Keep offline tooling importable without compiling hundreds of Python
+        # helpers to C. Inference still runs in the native ONNX Runtime library.
+        "--noinclude-custom-mode=onnx.backend:bytecode",
+        "--noinclude-custom-mode=onnx.reference:bytecode",
+        "--noinclude-custom-mode=onnxruntime.transformers:bytecode",
+        "--noinclude-custom-mode=onnxruntime.quantization:bytecode",
+        "--noinclude-custom-mode=onnxruntime.tools:bytecode",
+        "--noinclude-custom-mode=ai_edge_litert.descriptor_pb2:bytecode",
+        "--noinclude-custom-mode=ai_edge_litert.schema_py_generated:bytecode",
         "--include-data-dir=packaging/licenses=licenses",
         "--include-package=needle",
         "--include-package=neyra",
@@ -88,8 +102,6 @@ def main():
         "--output-dir=dist",
         "--assume-yes-for-downloads",
     ]
-    if args.jobs is not None:
-        command.append(f"--jobs={args.jobs}")
     if sys.platform != "darwin":
         command.append(f"--output-filename={name}")
     # Toolchain installers under assets/tools are development files, not app data.
@@ -98,12 +110,7 @@ def main():
             option = "--include-data-dir" if folder == "model" else "--include-raw-dir"
             command.append(f"{option}={ASSETS / folder}=assets/{folder}")
     if is_win:
-        # MSVC can exhaust its heap optimizing LiteRT's generated schemas on CI.
-        command.extend([
-            "--windows-console-mode=disable",
-            "--noinclude-custom-mode=ai_edge_litert.descriptor_pb2:bytecode",
-            "--noinclude-custom-mode=ai_edge_litert.schema_py_generated:bytecode",
-        ])
+        command.append("--windows-console-mode=disable")
     elif sys.platform == "darwin":
         command.extend([
             "--macos-create-app-bundle",
