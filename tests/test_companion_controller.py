@@ -1,8 +1,17 @@
 """Domain-boundary regressions for remote capture without starting native engines."""
+import os
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+from PySide6.QtCore import QObject
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 from neyra.companion_ui import CompanionController
+
+APP = QApplication.instance() or QApplication([])
 
 
 class ControllerTests(unittest.TestCase):
@@ -19,6 +28,28 @@ class ControllerTests(unittest.TestCase):
 
     def handle(self, path, body):
         return CompanionController.handle(self.controller, path, body)
+
+    def test_worker_request_wakes_the_qt_thread_and_waits_for_a_ready_server(self):
+        owner = QObject()
+        controller = CompanionController(owner)
+        threads = []
+        controller.handle = Mock(side_effect=lambda *_: threads.append(threading.current_thread()) or {'ok': True})
+        results = []
+        worker = threading.Thread(target=lambda: results.append(controller.dispatch('/v1/snapshot', {})))
+        worker.start()
+        QTest.qWait(50)
+        controller.handle.assert_not_called()
+        controller.server = Mock()
+        controller.drain()
+        worker.join(2)
+        worker = threading.Thread(target=lambda: results.append(controller.dispatch('/v1/snapshot', {})))
+        worker.start()
+        for _ in range(200):
+            QTest.qWait(10)
+            if not worker.is_alive():
+                break
+        self.assertEqual(results, [{'ok': True}] * 2)
+        self.assertEqual(threads, [threading.main_thread()] * 2)
 
     def test_note_uses_history_only_and_respects_disabled_history(self):
         self.handle('/v1/capture', {'mode': 'NOTE', 'text': 'synthetic note'})

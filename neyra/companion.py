@@ -123,11 +123,14 @@ class CompanionServer:
                                 previous, result = owner.requests[cache_key]
                                 if previous != payload:
                                     return self.reply(409, {'error': 'Request ID reused with different content.'})
+                                if result is None:
+                                    result = owner.dispatch('/v1/snapshot', {})
                             else:
                                 result = owner.dispatch(self.path, dict(body, _peer=hashlib.sha256(auth.encode()).hexdigest()))
                                 if durable:
                                     owner.save_receipt(auth, request_id, payload, result)
-                                owner.requests[cache_key] = (payload, result)
+                                # A reminder reply is a whole snapshot; 512 of them would hold hundreds of MB.
+                                owner.requests[cache_key] = (payload, None if self.path == '/v1/reminder' else result)
                                 while len(owner.requests) > 512:
                                     owner.requests.popitem(last=False)
                     else:
@@ -165,19 +168,26 @@ class CompanionServer:
                 finally:
                     self.workers.release()
 
+            def finish_request(self, request, client_address):
+                try:
+                    request.do_handshake()
+                except OSError:
+                    return
+                super().finish_request(request, client_address)
+
         self.server = BoundedServer((host, port), Handler)
         self.server.daemon_threads = True
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert, key)
-        # Wrap accepted sockets with a timeout, not the listening socket: slow TLS
-        # clients must not stall the server's accept loop.
+        # Wrap accepted sockets with a timeout, not the listening socket, and leave
+        # the handshake to the worker: slow TLS clients must not stall the accept loop.
         original_get = self.server.get_request
         def get_request():
             connection, address = original_get()
             connection.settimeout(5)
             try:
-                return context.wrap_socket(connection, server_side=True), address
+                return context.wrap_socket(connection, server_side=True, do_handshake_on_connect=False), address
             except Exception:
                 connection.close()
                 raise

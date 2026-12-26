@@ -175,6 +175,8 @@ class ReminderPanelActionTests(unittest.TestCase):
                 action.trigger()
         self.assertEqual(snoozed, [("0", "10min"), ("0", "tomorrow"), ("1", "10min"), ("1", "tomorrow")])
         self.assertEqual(completed, ["0", "1"])
+        panel.filter(True)
+        buttons += panel.feed.widget().findChildren(QPushButton)
         for button in buttons:
             if button.text() in ("Cancel", "Dismiss"):
                 button.click()

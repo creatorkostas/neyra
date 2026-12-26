@@ -1,6 +1,7 @@
 """Real loopback TLS tests with isolated synthetic credentials and fake dispatch."""
 import http.client
 import json
+import socket
 import ssl
 import tempfile
 import threading
@@ -46,6 +47,17 @@ class CompanionTests(unittest.TestCase):
         self.assertEqual(self.request('/v1/capture', body)[0], 200)
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.request('/v1/capture', dict(body, text='different'))[0], 409)
+
+    def test_silent_client_does_not_block_other_phones(self):
+        with socket.create_connection(('127.0.0.1', self.server.port)):
+            self.assertEqual(self.request()[0], 200)  # request() gives up after 3 seconds.
+
+    def test_repeated_reminder_action_returns_a_fresh_snapshot_without_running_again(self):
+        body = {'requestId': 'synthetic-2', 'id': 'r', 'action': 'done'}
+        self.assertEqual(self.request('/v1/reminder', body)[0], 200)
+        self.assertEqual(self.request('/v1/reminder', body), (200, {'message': 'saved'}))
+        self.assertEqual([path for path, _ in self.calls], ['/v1/reminder', '/v1/snapshot'])
+        self.assertIsNone(next(iter(self.server.requests.values()))[1])
 
     def test_rejects_unknown_paths_and_missing_request_ids(self):
         self.assertEqual(self.request('/v1/shell', {'requestId': 'a'})[0], 404)

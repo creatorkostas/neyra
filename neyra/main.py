@@ -11,17 +11,17 @@ import numpy as np
 from datetime import datetime
 from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, Signal, QSize, QSettings, QObject, Slot, QProcess
 from PySide6.QtGui import QColor, QPainter, QPen, QAction, QLinearGradient
-from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget, QPushButton, QFrame, QStackedWidget, QLineEdit, QTableWidget, QTableWidgetItem, QMessageBox, QAbstractItemView, QCheckBox, QScrollArea, QFileDialog
+from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget, QPushButton, QFrame, QStackedWidget, QLineEdit, QTableWidget, QTableWidgetItem, QMessageBox, QAbstractItemView, QCheckBox, QScrollArea, QFileDialog, QInputDialog
 from .audio import Microphone, input_devices
 from .audio_monitor import AudioMonitor
 from .handsfree_control import HandsFreeController
 from .handsfree import DEFAULT_WAKE_PHRASE
 from .stt import Transcriber
-from .desktop import insert_text, is_wayland
+from .desktop import foreground_app, insert_text, is_wayland
 from .speaker_mute import SpeakerMute
 from .speech import VOICE, VOICE_CATALOG
 from .analytics import AnalyticsPanel
-from .text_tools import apply_style, expand_snippets
+from .text_tools import CHATGPT_STYLE, DEFAULT_CLEANUP_PROMPT, apply_style, apply_voice_commands, clean_text, expand_snippets, load_app_styles
 from .system_audio import SystemAudioRecorder
 from .ui import THEME, TranscriptFeed, DashboardComboBox, NotetakerPanel, DictationPanel, InputMeter, icon, icon_button, app_icon
 from .meeting import bridge_path, validated_words
@@ -29,7 +29,7 @@ from . import startup
 from .reminders import ReminderStore, snooze_deadline
 from .reminders_ui import RemindersPanel, ReminderAlert, due_label
 from .assistant_ui import AssistantPanel
-from .assistant_features import AssistantFeatures
+from .assistant_features import AssistantFeatures, BackgroundTask
 from .home_ui import HomePanel
 from .preferences_ui import ShortcutsPanel, DataPanel
 from .companion_ui import CompanionController
@@ -53,6 +53,10 @@ def load_records(settings, key):
             if not isinstance(record, dict) or not isinstance(record.get("text"), str):
                 continue
             datetime.fromisoformat(record["time"])
+            if "pinned" in record:
+                record["pinned"] = record["pinned"] is True
+            if "tags" in record:
+                record["tags"] = [tag for tag in record["tags"] if isinstance(tag, str) and tag.strip()] if isinstance(record["tags"], list) else []
             if key == "meetings":
                 record = dict(record)
                 record["title"] = record.get("title") if isinstance(record.get("title"), str) else ""
@@ -212,11 +216,14 @@ class HistoryDashboard(QDialog):
     notetaker_start = Signal()
     notetaker_stop = Signal()
     closed = Signal()
+    setup_closed = Signal()
+    transcript_ready = Signal(str)
     companion_requested = Signal()
     update_check_requested = Signal()
     voz_settings_changed = Signal()
     history_cleared = Signal()
     transcript_deleted = Signal(object)
+    transcript_edited = Signal(object)
     restore_data_requested = Signal(object)
 
     def __init__(self):
@@ -237,7 +244,8 @@ class HistoryDashboard(QDialog):
         self.model_states = {"whistle": ("idle", "Whistle loads in the background and recognizes English.", -1),
                              "voz": ("idle", "Voz downloads its model on first use. Select it to start loading.", -1)}
         from .themes import apply_theme
-        apply_theme(self, self.settings.value("theme", "light"))
+        # The stylesheet is applied once, at the end: styling every widget as it is added is slower.
+        QApplication.instance().setProperty("neyra_theme", "dark" if self.settings.value("theme", "light") == "dark" else "light")
         root = QVBoxLayout(self)
         root.setContentsMargins(9, 0, 9, 9)
         root.setSpacing(0)
@@ -307,19 +315,15 @@ class HistoryDashboard(QDialog):
                 button.setCheckable(True)
                 self.nav_buttons[2 if name == "Analytics" else 6] = button
             side.addWidget(button)
-        main.addWidget(self.sidebar)
-        shortcuts_bar = QWidget()
-        shortcuts_layout = QHBoxLayout(shortcuts_bar)
-        shortcuts_layout.setContentsMargins(0, 0, 0, 0)
+        side.addSpacing(8)
         self.dictation_key_hint = QLabel()
-        self.dictation_key_hint.setObjectName("muted")
         self.assistant_key_hint = QLabel()
-        self.assistant_key_hint.setObjectName("muted")
-        shortcuts_layout.addWidget(self.dictation_key_hint)
-        shortcuts_layout.addSpacing(24)
-        shortcuts_layout.addWidget(self.assistant_key_hint)
-        shortcuts_layout.addStretch()
-        bar_layout.insertWidget(0, shortcuts_bar)
+        for hint in (self.dictation_key_hint, self.assistant_key_hint):
+            hint.setObjectName("muted")
+            hint.setWordWrap(True)
+            hint.setContentsMargins(18, 0, 0, 0)
+            side.addWidget(hint)
+        main.addWidget(self.sidebar)
         content = QFrame()
         content.setObjectName("surface")
         body = QVBoxLayout(content)
@@ -394,6 +398,11 @@ class HistoryDashboard(QDialog):
         self.items.show_first_date = False
         self.items.open_meeting.connect(lambda record: self.notetaker.open_meeting(record))
         self.items.delete_requested.connect(self.delete_transcript)
+        self.items.edit_requested.connect(self.edit_transcript)
+        self.items.pin_requested.connect(self.toggle_pin)
+        self.items.tags_requested.connect(self.edit_tags)
+        self.items.correction_requested.connect(self.correct_from_note)
+        self.items.word_requested.connect(self.word_from_note)
         self.search_input.textChanged.connect(self.search_history)
         feed.addWidget(self.items, 1)
         columns.addLayout(feed, 1)
@@ -412,7 +421,7 @@ class HistoryDashboard(QDialog):
         self.notetaker.record_updated.connect(self.save_meetings)
         self.notetaker.start_requested.connect(self.notetaker_start.emit)
         self.notetaker.stop_requested.connect(self.notetaker_stop.emit)
-        self.notetaker.settings_requested.connect(lambda: self.show_page(6))
+        self.notetaker.settings_requested.connect(lambda: self.open_voice())
         self.notetaker.delete_requested.connect(self.delete_meeting)
         self.notetaker.intro_dismissed.connect(lambda: self.settings.setValue("notetaker_intro_dismissed", True))
         self.notetaker_status = self.notetaker.status
@@ -510,11 +519,12 @@ class HistoryDashboard(QDialog):
 
         # Output style
         self.style_choice = DashboardComboBox()
-        self.style_choice.addItems(["Natural", "Clean up speech", "Formal"])
+        self.style_choice.addItems(["Natural", "Clean up speech", "Formal", CHATGPT_STYLE])
         self.style_choice.setCurrentText(self.settings.value("style", "Clean up speech"))
         self.style_choice.currentTextChanged.connect(lambda value: self.settings.setValue("style", value))
         self.pages.addWidget(workspace.formatting(self))
-        self.voice_view = workspace.voice(self, self.create_settings_page())
+        self.settings_group = "Voice"
+        self.voice_view = self.create_settings_page()
         self.pages.addWidget(self.voice_view)
         self.reminders = RemindersPanel()
         self.pages.addWidget(self.reminders)
@@ -563,8 +573,11 @@ class HistoryDashboard(QDialog):
         layout.setContentsMargins(0, 0, 8, 0)
         layout.setSpacing(16)
 
-        def card(title, description):
+        self.settings_cards = []
+
+        def card(title, description, group):
             frame = QFrame()
+            self.settings_cards.append((frame, group))
             frame.setObjectName("settingsCard")
             box = QVBoxLayout(frame)
             box.setContentsMargins(22, 18, 22, 18)
@@ -579,17 +592,8 @@ class HistoryDashboard(QDialog):
             layout.addWidget(frame)
             return box
 
-        updates = card("Updates", f"Current version: {__version__}")
-        self.check_updates_button = QPushButton("Check for updates")
-        self.check_updates_button.clicked.connect(self.update_check_requested.emit)
-        updates.addWidget(self.check_updates_button, 0, Qt.AlignmentFlag.AlignLeft)
-
-        companion = card("Android companion", "Pair your phone to capture notes, talk to Neyra, and keep reminders with you on your local network.")
-        companion_button = QPushButton("Open Android companion")
-        companion_button.clicked.connect(self.companion_requested.emit)
-        companion.addWidget(companion_button)
         from .themes import apply_theme
-        appearance = card("Appearance", "Choose a light or dark workspace. Your choice is saved.")
+        appearance = card("Theme", "Choose a light or dark workspace. Your choice is saved.", "General")
         self.theme_button = QPushButton("Use light theme" if self.settings.value("theme", "light") == "dark" else "Use dark theme")
         def toggle_theme():
             theme = "light" if self.settings.value("theme", "light") == "dark" else "dark"
@@ -599,11 +603,12 @@ class HistoryDashboard(QDialog):
         self.theme_button.clicked.connect(toggle_theme)
         appearance.addWidget(self.theme_button)
         from .preferences_ui import ProviderPanel
-        provider = card("Assistant provider", "Needle 3 handles local tool requests independently of the assistant.")
+        provider = card("Assistant provider", "Needle 3 handles local tool requests independently of the assistant.", "AI")
         self.provider_panel = ProviderPanel(self.settings)
         provider.addWidget(self.provider_panel)
 
-        microphone = card("Microphone", "Choose the input used for dictation and meetings. Test it without saving any audio.")
+        microphone = card("Microphone", "Choose the input used for dictation and meetings. Test it without saving any audio.", "Voice")
+        self.microphone_card = microphone.parentWidget()
         row = QHBoxLayout()
         self.mic_choice = DashboardComboBox()
         self.mic_choice.setAccessibleName("Microphone")
@@ -625,7 +630,13 @@ class HistoryDashboard(QDialog):
         self.refresh_microphones()
         self.mic_choice.currentIndexChanged.connect(lambda _: self.settings.setValue("microphone", self.mic_choice.currentText() if self.mic_choice.currentData() is not None else ""))
 
-        engine = card("Speech model", "Whistle gives live English text. Voz supports 25 languages and returns text when you stop recording.")
+        self.mute_while_speaking_toggle = QCheckBox("Mute PC audio while I speak")
+        self.mute_while_speaking_toggle.setChecked(self.settings.value("mute_while_speaking", True, type=bool))
+        self.mute_while_speaking_toggle.toggled.connect(lambda value: self.settings.setValue("mute_while_speaking", value))
+        microphone.addWidget(self.mute_while_speaking_toggle)
+
+        engine = card("Speech model", "Whistle gives live English text. Voz supports 25 languages and returns text when you stop recording.", "Voice")
+        self.speech_model_card = engine.parentWidget()
         self.engine_choice = DashboardComboBox()
         self.engine_choice.setAccessibleName("Transcription engine")
         self.engine_choice.addItem("Whistle · Lightweight, live English text", "whistle")
@@ -674,7 +685,7 @@ class HistoryDashboard(QDialog):
         engine.addWidget(attribution)
         self.refresh_model_status()
 
-        desktop = card("Desktop", "Keep Neyra available in the system tray. Login startup uses your current app location.")
+        desktop = card("Startup & tray", "Keep Neyra available in the system tray. Login startup uses your current app location.", "General")
         self.autostart_toggle = QCheckBox("Start Neyra at login")
         try:
             self.autostart_toggle.setChecked(startup.is_enabled())
@@ -686,16 +697,17 @@ class HistoryDashboard(QDialog):
         self.close_to_tray_toggle.setChecked(self.settings.value("close_to_tray", True, type=bool))
         self.close_to_tray_toggle.toggled.connect(lambda value: self.settings.setValue("close_to_tray", value))
         desktop.addWidget(self.close_to_tray_toggle)
-        self.mute_while_speaking_toggle = QCheckBox("Mute PC audio while I speak")
-        self.mute_while_speaking_toggle.setChecked(self.settings.value("mute_while_speaking", True, type=bool))
-        self.mute_while_speaking_toggle.toggled.connect(lambda value: self.settings.setValue("mute_while_speaking", value))
-        desktop.addWidget(self.mute_while_speaking_toggle)
         self.desktop_status = QLabel("Autostart opens in the tray when your desktop supports a tray icon.")
         self.desktop_status.setObjectName("settingStatus")
         self.desktop_status.setWordWrap(True)
         desktop.addWidget(self.desktop_status)
 
-        spoken = card("Assistant voice", "Piper reads replies locally. Its English voice downloads once on first use.")
+        updates = card("Updates", f"Current version: {__version__}", "General")
+        self.check_updates_button = QPushButton("Check for updates")
+        self.check_updates_button.clicked.connect(self.update_check_requested.emit)
+        updates.addWidget(self.check_updates_button, 0, Qt.AlignmentFlag.AlignLeft)
+
+        spoken = card("Assistant voice", "Piper reads replies locally. Its English voice downloads once on first use.", "Voice")
         self.spoken_answers_toggle = QCheckBox("Read assistant answers aloud")
         self.spoken_answers_toggle.setChecked(self.settings.value("spoken_assistant_answers", True, type=bool))
         self.spoken_answers_toggle.toggled.connect(lambda value: self.settings.setValue("spoken_assistant_answers", value))
@@ -737,7 +749,7 @@ class HistoryDashboard(QDialog):
         self.clear_conversation_button = QPushButton("Clear conversation")
         spoken.addWidget(self.clear_conversation_button, 0, Qt.AlignmentFlag.AlignLeft)
 
-        hands_free = card("Hands-free assistant", "Say the wake phrase, then your request. Pause to send it automatically.")
+        hands_free = card("Hands-free assistant", "Say the wake phrase, then your request. Pause to send it automatically.", "Voice")
         self.hands_free_toggle = QCheckBox("Always listen for a wake phrase")
         self.hands_free_toggle.setChecked(self.settings.value("hands_free_enabled", False, type=bool))
         hands_free.addWidget(self.hands_free_toggle)
@@ -772,7 +784,7 @@ class HistoryDashboard(QDialog):
         self.hands_free_retry_button = QPushButton("Restart listening")
         hands_free.addWidget(self.hands_free_retry_button, 0, Qt.AlignmentFlag.AlignLeft)
 
-        account_usage = card("ChatGPT account", "Current plan limits are managed by ChatGPT.")
+        account_usage = card("ChatGPT account", "Current plan limits are managed by ChatGPT.", "AI")
         self.account_five_hour_usage = QLabel("5-hour · Not connected")
         self.account_weekly_usage = QLabel("Weekly · Not connected")
         account_usage.addWidget(self.account_five_hour_usage)
@@ -781,7 +793,7 @@ class HistoryDashboard(QDialog):
         account_link.setOpenExternalLinks(True)
         account_usage.addWidget(account_link)
 
-        privacy = card("Local history", "Keep up to 500 dictations on this computer. Meeting notes are saved separately in Notetaker.")
+        privacy = card("Local history", "Keep up to 500 dictations on this computer. Meeting notes are saved separately in Notetaker.", "Data")
         self.save_history_toggle = QCheckBox("Save new dictations to history")
         self.save_history_toggle.setChecked(self.settings.value("save_history", True, type=bool))
         self.save_history_toggle.toggled.connect(lambda value: self.settings.setValue("save_history", value))
@@ -868,17 +880,29 @@ class HistoryDashboard(QDialog):
         else:
             super().keyPressEvent(event)
 
+    def show_settings_group(self, group):
+        self.settings_group = group
+        for frame, name in self.settings_cards:
+            frame.setVisible(name == group)
+
+    def show_setup(self):
+        from .setup_ui import SetupDialog
+        self.setup_dialog = SetupDialog(self)
+        self.setup_dialog.open()
+
     def show_page(self, index):
+        if index == 6:
+            self.show_settings_group(self.settings_group)
         self.pages.setCurrentIndex(index)
         from .workspace_ui import Overview
         current = self.pages.currentWidget()
         if isinstance(current, Overview):
             current.setCurrentIndex(0)
         if index == 1 and (self.notetaker.state != "idle" or not self.notetaker.retry_button.isHidden()):
-            self.meeting_view.open()
+            self.meeting_view.show_section("all")
         self.heading.setVisible(index != 9)
         title = ("Notes", "Meeting notes", "Analytics", "Dictionary", "Snippets", "Formatting",
-                 "Voice", "Reminders", "Assistant", "Home", "Shortcuts", "Data & backup", "Settings")[index]
+                 self.settings_group, "Reminders", "Assistant", "Home", "Shortcuts", "Data & backup", "Settings")[index]
         self.heading.setText(title)
         group = 0 if index in (0, 1) else 6 if index in (3, 4, 5, 6, 10, 11, 12) else index
         from .themes import color
@@ -900,13 +924,16 @@ class HistoryDashboard(QDialog):
             self.refresh_analytics()
 
     def open_voice(self, field=None):
+        """Open the settings group holding field (Voice by default) and scroll to it."""
+        self.settings_group = next((group for frame, group in self.settings_cards
+                                    if field is not None and frame.isAncestorOf(field)), "Voice")
         self.show_page(6)
-        self.voice_view.open(field)
-        scroll = self.voice_view.back.findChild(QScrollArea)
+        self.voice_view.widget().layout().activate()
         if field is None:
-            scroll.verticalScrollBar().setValue(0)
+            self.voice_view.verticalScrollBar().setValue(0)
         else:
-            scroll.ensureWidgetVisible(field)
+            field.setFocus()
+            self.voice_view.ensureWidgetVisible(field)
 
     def filter_notes(self, index):
         if index == 1:
@@ -964,7 +991,8 @@ class HistoryDashboard(QDialog):
     def set_shortcut_hints(self, bindings):
         self.shortcuts = dict(bindings)
         label = lambda action: shortcut_label(bindings, action)
-        self.dictation_key_hint.setText(f"Dictate · Hold {label('dictation')}")
+        verb = "Press" if self.settings.value("dictation_mode", "hold") == "toggle" else "Hold"
+        self.dictation_key_hint.setText(f"Dictate · {verb} {label('dictation')}")
         self.assistant_key_hint.setText(f"Assistant · Hold {label('assistant')}")
         self.capture.shortcut_hint = "Record here, or dictate into another app."
         if self.capture.session_state == "idle":
@@ -1078,7 +1106,7 @@ class HistoryDashboard(QDialog):
         shortcuts.setContentsMargins(18, 16, 18, 16)
         shortcuts.setSpacing(14)
         for action, title, detail in (
-            ("dictation", "Dictate anywhere", "Hold to speak, then release to paste."),
+            ("dictation", "Dictate anywhere", "Speak and your text is pasted. Choose hold or toggle in Settings → General → Shortcuts."),
             ("assistant", "Ask your assistant", "Hold to speak an assistant command."),
         ):
             row = QHBoxLayout()
@@ -1097,8 +1125,8 @@ class HistoryDashboard(QDialog):
             shortcuts.addLayout(row)
         body.addWidget(card)
         for title, detail in (
-            ("Make it yours", "Change key combinations in Voice settings → Shortcuts. Snooze or complete tasks in Reminders → Actions."),
-            ("Keep your words", "Export from Notes. Create or restore a backup in Voice settings → Data."),
+            ("Make it yours", "Change key combinations in Settings → General → Shortcuts. Snooze or complete tasks in Reminders → Actions."),
+            ("Keep your words", "Export from Notes. Create or restore a backup in Settings → Data → Data & backup."),
             ("Stay connected", "Keep Neyra running in the tray for on-time notifications. Only text you choose to send is shared with ChatGPT."),
         ):
             name = QLabel(title)
@@ -1112,6 +1140,10 @@ class HistoryDashboard(QDialog):
         scroll.setWidget(content)
         layout.addWidget(scroll, 1)
         footer = QHBoxLayout()
+        setup = QPushButton("Run setup again")
+        setup.setAutoDefault(False)
+        setup.clicked.connect(lambda: dialog.done(2))
+        footer.addWidget(setup)
         footer.addStretch()
         done = QPushButton("Got it")
         done.setObjectName("primary")
@@ -1119,7 +1151,8 @@ class HistoryDashboard(QDialog):
         done.clicked.connect(dialog.accept)
         footer.addWidget(done)
         layout.addLayout(footer)
-        dialog.exec()
+        if dialog.exec() == 2:
+            self.show_setup()
 
     def toggle_search(self):
         self.search_input.setVisible(not self.search_input.isVisible())
@@ -1167,7 +1200,9 @@ class HistoryDashboard(QDialog):
         if remote_key:
             record['companion_request'] = remote_key
         self.records.append(record)
-        self.records = self.records[-500:]
+        if len(self.records) > 500:
+            # Drop the oldest unpinned note; pinned ones go only when nothing else is left.
+            self.records.pop(next((i for i, item in enumerate(self.records[:-1]) if not item.get("pinned")), 0))
         self.settings.setValue("history", json.dumps(self.records))
         if remote_key:
             self.settings.sync()
@@ -1225,20 +1260,22 @@ class HistoryDashboard(QDialog):
 
     def refresh_notes_state(self):
         self.clear_history_button.setEnabled(bool(self.records))
-        self.refresh_analytics()
-        self.refresh_home()
+        self.refresh_home()  # includes Analytics when that page is open
 
     def dictionary_words(self):
         return [value for value in load_setting(self.settings, "dictionary", list, []) if isinstance(value, str)]
 
     def add_dictionary_word(self):
-        word = self.dictionary_input.text().strip()
+        self.store_dictionary_word(self.dictionary_input.text())
+        self.dictionary_input.clear()
+
+    def store_dictionary_word(self, word):
+        word = word.strip()
         words = self.dictionary_words()
         if word and word.casefold() not in {value.casefold() for value in words}:
             words.append(word)
             self.settings.setValue("dictionary", json.dumps(words))
             self.dictionary_items.addItem(word)
-        self.dictionary_input.clear()
 
     def remove_dictionary_word(self):
         row = self.dictionary_items.currentRow()
@@ -1265,15 +1302,63 @@ class HistoryDashboard(QDialog):
             self.correction_written.setText(self.corrections_table.item(row, 1).text())
 
     def save_correction(self):
-        heard, written = self.correction_heard.text().strip(), self.correction_written.text().strip()
+        if self.store_correction(self.correction_heard.text(), self.correction_written.text()):
+            self.correction_heard.clear()
+            self.correction_written.clear()
+
+    def store_correction(self, heard, written):
+        heard, written = heard.strip(), written.strip()
         if not heard or not written:
-            return
+            return False
         corrections = {key: value for key, value in self.vocabulary_corrections().items() if key.casefold() != heard.casefold()}
         corrections[heard] = written
         self.settings.setValue("vocabulary_corrections", json.dumps(corrections))
         self.refresh_corrections()
-        self.correction_heard.clear()
-        self.correction_written.clear()
+        return True
+
+    def correct_from_note(self, selected):
+        heard, ok = QInputDialog.getText(self, "Add correction", "Heard as:", text=" ".join(selected.split()))
+        if not ok or not heard.strip():
+            return
+        written, ok = QInputDialog.getText(self, "Add correction", f'Write "{heard.strip()}" as:')
+        if ok and self.store_correction(heard, written):
+            self.status_label.setText("Correction saved for new dictations")
+
+    def word_from_note(self, selected):
+        word, ok = QInputDialog.getText(self, "Add to dictionary", "Word or phrase:", text=" ".join(selected.split()))
+        if ok and word.strip():
+            self.store_dictionary_word(word)
+            self.status_label.setText("Added to dictionary")
+
+    def _has_record(self, records, record):
+        return any(item is record for item in records)
+
+    def save_note(self, record):
+        if self._has_record(self.records, record):
+            self.settings.setValue("history", json.dumps(self.records))
+            self.items.refresh(self.records)
+            self.refresh_notes_state()
+        elif self._has_record(self.meeting_records, record):
+            self.save_meetings()
+
+    def edit_transcript(self, record):
+        text, ok = QInputDialog.getMultiLineText(self, "Edit transcript", "Transcript:", record["text"])
+        # A new dictation can trim the record away while the dialog is open.
+        if ok and text.strip() and self._has_record(self.records, record):
+            record["text"] = text.strip()
+            self.save_note(record)
+            self.transcript_edited.emit(record)
+
+    def toggle_pin(self, record):
+        record["pinned"] = not record.get("pinned")
+        self.save_note(record)
+
+    def edit_tags(self, record):
+        value, ok = QInputDialog.getText(self, "Edit tags", "Tags, separated by commas:", text=", ".join(record.get("tags", [])))
+        if ok:
+            tags = [tag.strip().lstrip("#").strip() for tag in value.split(",")]
+            record["tags"] = list({tag.casefold(): tag for tag in tags if tag}.values())
+            self.save_note(record)
 
     def remove_correction(self):
         row = self.corrections_table.currentRow()
@@ -1331,6 +1416,7 @@ class Assistant(QObject):
         self.recording_started = 0
         self._pending_paste = ""
         self._paste_on_complete = True
+        self._target_app = ""
         self._audio_interruption = ""
         self._hands_free_turn = False
         self.mic_test = None
@@ -1341,7 +1427,7 @@ class Assistant(QObject):
         self.feedback_timer.setSingleShot(True)
         self.feedback_timer.timeout.connect(self.overlay_feedback_finished)
         self.paste_timer = QTimer(self)
-        self.paste_timer.setInterval(50)
+        self.paste_timer.setInterval(10)
         self.paste_timer.timeout.connect(self.paste_when_released)
         self.overlay = Overlay()
         self.overlay.cancel_requested.connect(self.cancel_assistant)
@@ -1389,11 +1475,12 @@ class Assistant(QObject):
         self.history.refresh_mics_button.clicked.connect(self.refresh_microphones)
         self.history.mic_choice.currentIndexChanged.connect(self.stop_microphone_test)
         self.history.pages.currentChanged.connect(self.stop_microphone_test)
-        self.history.voice_view.currentChanged.connect(self.stop_microphone_test)
+        self.history.setup_closed.connect(self.stop_microphone_test)
         self.history.retry_model_button.clicked.connect(self.prepare_selected_engine)
         self.history.closed.connect(self.dashboard_closed)
         self.history.history_cleared.connect(self.clear_last_transcript)
         self.history.transcript_deleted.connect(self.transcript_deleted)
+        self.history.transcript_edited.connect(self.transcript_edited)
         self._last_record = self.history.records[-1] if self.history.records else None
         self.last_text = self._last_record["text"] if self._last_record else ""
         self.app.aboutToQuit.connect(self.cleanup)
@@ -1402,6 +1489,10 @@ class Assistant(QObject):
         self.history.notetaker.retry_requested.connect(self.process_meeting)
         self.history.notetaker.discard_requested.connect(self.discard_meeting)
         self.assistant_features = AssistantFeatures(self)
+        self._polish_text = ""
+        self.polish_job = BackgroundTask(self)
+        self.polish_job.done.connect(self.polished)
+        self.polish_job.failed.connect(self.polish_failed)
         self.assistant_features.voice_state.connect(self.set_assistant_voice_state)
         self.history.notetaker.followups_requested.connect(self.assistant_features.show_followups)
         self.tray = QSystemTrayIcon(app_icon(), app)
@@ -1442,19 +1533,20 @@ class Assistant(QObject):
         self.history.voz_runtime_choice.currentIndexChanged.connect(self.prepare_selected_engine)
         self.hotkeys = None
         self.hotkeys_available = False
-        self.overlay.text = f"Hold {shortcut_label(self.history.shortcuts, 'dictation')} to dictate"
+        self.overlay.text = self.dictation_hint(self.history.shortcuts)
         if not is_wayland():
             try:
                 from .hotkeys import Hotkeys
                 self.hotkeys = Hotkeys(self.history.shortcuts)
-                self.hotkeys.hold_start.connect(self.start)
-                self.hotkeys.hold_stop.connect(self.stop_dictation)
+                self.hotkeys.hold_start.connect(self.dictation_key_pressed)
+                self.hotkeys.hold_stop.connect(self.dictation_key_released)
                 self.hotkeys.toggle.connect(self.toggle)
                 self.hotkeys.reminder_start.connect(self.start_reminder)
                 self.hotkeys.reminder_stop.connect(self.stop_reminder)
                 self.hotkeys.assistant_start.connect(self.start_assistant)
                 self.hotkeys.assistant_stop.connect(self.stop_assistant)
                 self.hotkeys.selection_requested.connect(self.assistant_features.capture_selection)
+                self.hotkeys.paste_last_requested.connect(self.paste_last)
                 self.hotkeys.start()
                 self.hotkeys_available = True
             except Exception as exc:
@@ -1462,6 +1554,7 @@ class Assistant(QObject):
         else:
             self.overlay.text = "Wayland: use tray menu; compositor shortcuts can be configured externally"
         self.history.shortcut_panel.apply_requested.connect(self.apply_shortcut_settings)
+        self.history.shortcut_panel.mode_changed.connect(self.dictation_mode_changed)
         self.apply_voz_settings()
         self.prepare_selected_engine()
         self.update_controls()
@@ -1543,6 +1636,25 @@ class Assistant(QObject):
         if answer == QMessageBox.StandardButton.Yes:
             self.app.quit()
 
+    def dictation_toggles(self):
+        return self.history.settings.value("dictation_mode", "hold") == "toggle"
+
+    def dictation_hint(self, bindings):
+        verb = "Press" if self.dictation_toggles() else "Hold"
+        return f"{verb} {shortcut_label(bindings, 'dictation')} to dictate"
+
+    def dictation_key_pressed(self):
+        self.toggle() if self.dictation_toggles() else self.start()
+
+    def dictation_key_released(self):
+        if not self.dictation_toggles():
+            self.stop_dictation()
+
+    def dictation_mode_changed(self):
+        self.history.set_shortcut_hints(self.history.shortcuts)
+        if self.overlay.state == "Ready" and not is_wayland():
+            self.overlay.text = self.dictation_hint(self.history.shortcuts)
+
     def apply_voz_settings(self):
         self.engine.configure_voz(self.history.voz_runtime_choice.currentData(),
                                   int(self.history.voz_unload_choice.currentData()))
@@ -1583,7 +1695,7 @@ class Assistant(QObject):
                        "Shortcuts saved. Global shortcuts are unavailable in this session; use the app controls.")
             self.history.shortcut_panel.status.setText(message)
             if self.overlay.state == "Ready" and not is_wayland():
-                self.overlay.text = f"Hold {shortcut_label(canonical, 'dictation')} to dictate"
+                self.overlay.text = self.dictation_hint(canonical)
         except (ValueError, OSError) as exc:
             if writing:
                 try:
@@ -1764,12 +1876,16 @@ class Assistant(QObject):
         self.paste_timer.stop()
         self.copy_action.setEnabled(False)
 
+    def transcript_edited(self, record):
+        if record is self._last_record:
+            self.last_text = record["text"]
+
     def transcript_deleted(self, record):
         if record is self._last_record:
             self.clear_last_transcript()
 
     def show_settings(self):
-        self.history.show_page(6)
+        self.history.show_page(12)
         self.show_history()
 
     def show_reminders(self):
@@ -2017,6 +2133,8 @@ class Assistant(QObject):
         self.overlay.set_plain_mode()
         self.reminder_command_time = None
         self._paste_on_complete = mode == "dictation" and not self.history.isActiveWindow()
+        # Taken now: focus may move elsewhere while the dictation is transcribed.
+        self._target_app = foreground_app() if self._paste_on_complete and load_app_styles(self.history.settings) else ""
         self.overlay.state = "Reminder" if mode == "reminder" else "Listening"
         self.overlay.text = 'Say "remind me in an hour to..."' if mode == "reminder" else "Speak now..."
         if mode == "assistant":
@@ -2143,14 +2261,60 @@ class Assistant(QObject):
             self.active_mode = "dictation"
             return
         text = expand_snippets(text, self.history.vocabulary_corrections())
-        text = expand_snippets(apply_style(text, self.history.style_choice.currentText()), self.history.snippets())
+        if self.history.settings.value("voice_commands", True, type=bool):
+            text = apply_voice_commands(text)
+        style = load_app_styles(self.history.settings).get(self._target_app) or self.history.style_choice.currentText()
+        if style == CHATGPT_STYLE and text.strip():
+            self.polish(text)
+            return
+        self.deliver_transcript(apply_style(text, style))
+
+    def polish(self, text):
+        """Clean a dictation with the signed-in ChatGPT account, off the UI thread."""
+        self._polish_text = text
+        self.processing = True
+        self.update_controls()
+        self.history.status_label.setText("Cleaning up with ChatGPT...")
+        prompt = self.history.settings.value("cleanup_prompt", "").strip() or DEFAULT_CLEANUP_PROMPT
+        if "\n" in text:
+            prompt += " Keep the existing line breaks."
+        try:
+            client = self.assistant_features.get_client()
+        except Exception as exc:
+            self.polish_failed(str(exc))
+            return
+        # shortcut: no cancel button, a stalled request ends at the client's network timeout; add one if that bites.
+        self.polish_job.start(lambda cancel: client.respond(prompt, text, cancel, lambda _: None))
+
+    @Slot(object)
+    def polished(self, answer):
+        if not answer.strip():
+            self.polish_failed("ChatGPT returned no text.")
+            return
+        self._finish_polish(answer.strip(), "Your transcript is ready.")
+
+    @Slot(str)
+    def polish_failed(self, message):
+        self._finish_polish(clean_text(self._polish_text), f"{message} Used local cleanup instead.")
+
+    def _finish_polish(self, text, message):
+        self.polish_job.running = False
+        self.processing = False
+        self.update_controls(message)
+        self.history.status_label.setText(message)
+        self.deliver_transcript(text)
+
+    def deliver_transcript(self, text):
+        text = expand_snippets(text, self.history.snippets())
         self.last_text = text
         self._last_record = None
         self.copy_action.setEnabled(bool(text))
+        self.history.transcript_ready.emit(text)
         self.overlay.state = "Ready"
         self.overlay.text = text or "No speech detected"
         if text:
-            self._last_record = self.history.add_transcript(text, self.recording_duration)
+            if text.strip():  # A lone "new line" is pasted but is not a note.
+                self._last_record = self.history.add_transcript(text, self.recording_duration)
             QApplication.clipboard().setText(text)
             self.copy_action.setEnabled(True)
             if self._paste_on_complete:
@@ -2265,11 +2429,11 @@ class Assistant(QObject):
                 self.history.status_label.setText("No meeting audio captured")
                 self.update_controls()
                 return
-            mixed = np.zeros(length, dtype=np.float32)
-            if len(mic):
-                mixed[:len(mic)] += mic * 0.5
-            if len(system):
-                mixed[:len(system)] += system * 0.5
+            # Both are private copies: mix in place, a long meeting holds hundreds of megabytes.
+            mixed, other = (mic, system) if len(mic) == length else (system, mic)
+            mixed *= 0.5
+            other *= 0.5
+            mixed[:len(other)] += other
             self._meeting_audio = mixed
             if errors:
                 self._meeting_capture_warnings.append("Capture error: " + "; ".join(errors) + ". Some audio may be missing.")
@@ -2336,6 +2500,12 @@ class Assistant(QObject):
         if self.last_text:
             QApplication.clipboard().setText(self.last_text)
 
+    def paste_last(self):
+        # Same path as dictation: waits for the hotkey's modifiers to be released.
+        if self.last_text and not self.closing:
+            self._pending_paste = self.last_text
+            self.paste_timer.start()
+
     def show_history(self):
         if self.history.isMinimized():
             self.history.showNormal()
@@ -2360,6 +2530,12 @@ class Assistant(QObject):
         self.audio_monitor.close()
         self.assistant_overlay_timer.stop()
         self.companion.close()
+        if self._update_worker is not None:
+            self._update_worker.close()
+        if self.polish_job.running:
+            # Quitting mid-request must not lose the dictation.
+            self.history.add_transcript(clean_text(self._polish_text), self.recording_duration)
+        self.polish_job.close()
         self.assistant_features.cleanup()
         self.reminder_timer.stop()
         self.feedback_timer.stop()
@@ -2394,9 +2570,14 @@ def main():
     # locale-independent for JSON emitted by the native Whistle engine.
     locale.setlocale(locale.LC_NUMERIC, "C")
     app.setQuitOnLastWindowClosed(False)
+    from .setup_ui import is_first_run
+    # Ask before Assistant writes any settings of its own.
+    first_run = "--background" not in sys.argv and is_first_run()
     controller = Assistant(app)
     if "--background" not in sys.argv or not QSystemTrayIcon.isSystemTrayAvailable():
         controller.show_history()
+    if first_run:
+        controller.history.show_setup()
     sys.exit(app.exec())
 
 if __name__ == "__main__":

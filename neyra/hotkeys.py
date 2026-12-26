@@ -14,6 +14,7 @@ class Hotkeys(QObject):
     assistant_start = Signal()
     assistant_stop = Signal()
     selection_requested = Signal()
+    paste_last_requested = Signal()
 
     def __init__(self, bindings=None):
         super().__init__()
@@ -25,6 +26,7 @@ class Hotkeys(QObject):
         self.reminder_holding = False
         self.assistant_holding = False
         self.selection_latched = False
+        self.paste_latched = False
         self.listener = None
         self._generation = 0
         self.set_bindings(bindings or DEFAULT_SHORTCUTS)
@@ -70,7 +72,7 @@ class Hotkeys(QObject):
                 self._keys.add(key)
                 self.pressed = {self.normalize(value) for value in self._keys}
                 if any((self.holding, self.reminder_holding, self.assistant_holding,
-                        self.toggle_latched, self.selection_latched)):
+                        self.toggle_latched, self.selection_latched, self.paste_latched)):
                     return
                 for action, flag, signal in (
                     ("dictation", "holding", self.hold_start),
@@ -78,6 +80,7 @@ class Hotkeys(QObject):
                     ("assistant", "assistant_holding", self.assistant_start),
                     ("toggle", "toggle_latched", self.toggle),
                     ("selection", "selection_latched", self.selection_requested),
+                    ("paste_last", "paste_latched", self.paste_last_requested),
                 ):
                     if self.pressed == self.bindings[action]:
                         setattr(self, flag, True)
@@ -101,7 +104,8 @@ class Hotkeys(QObject):
                     if getattr(self, flag) and not self.bindings[action].issubset(self.pressed):
                         setattr(self, flag, False)
                         signal.emit()
-                for action, flag in (("toggle", "toggle_latched"), ("selection", "selection_latched")):
+                for action, flag in (("toggle", "toggle_latched"), ("selection", "selection_latched"),
+                                     ("paste_last", "paste_latched")):
                     if not self.bindings[action].issubset(self.pressed):
                         setattr(self, flag, False)
         self.listener = keyboard.Listener(on_press=down, on_release=up)
@@ -115,7 +119,7 @@ class Hotkeys(QObject):
             self.pressed = set()
             self._keys.clear()
             self.holding = self.reminder_holding = self.assistant_holding = False
-            self.toggle_latched = self.selection_latched = False
+            self.toggle_latched = self.selection_latched = self.paste_latched = False
 
     def modifiers_active(self):
         with self._lock:

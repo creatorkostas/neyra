@@ -1,8 +1,10 @@
 """Dashboard icons, theme and the dated transcript feed."""
-from datetime import datetime
+import atexit
+from datetime import date, datetime, timedelta
+from functools import lru_cache
 import math
 import time
-from PySide6.QtCore import Qt, QSize, QByteArray, Signal, QTimer
+from PySide6.QtCore import Qt, QSize, QByteArray, Signal, QTimer, QEvent
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QPen, QColor
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -49,8 +51,11 @@ PATHS = {
 
 
 def icon(name, size=20, color=None):
-    if color is None:
-        color = theme_color("#1b233c")
+    return _icon(name, size, color or theme_color("#1b233c"))
+
+
+@lru_cache(maxsize=256)
+def _icon(name, size, color):
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g fill="none" stroke="{color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{PATHS[name]}</g></svg>'
     pixmap = QPixmap(size * 2, size * 2)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -59,6 +64,9 @@ def icon(name, size=20, color=None):
     painter.end()
     pixmap.setDevicePixelRatio(2)
     return QIcon(pixmap)
+
+
+atexit.register(_icon.cache_clear)  # pixmaps must not outlive QApplication
 
 
 def app_icon():
@@ -91,6 +99,58 @@ def icon_button(name, tooltip, parent=None):
     button.setAutoDefault(False)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     return button
+
+
+class LazyFeed(QScrollArea):
+    """A scrolling list that builds its rows only when they are shown or read."""
+    SEARCH_DELAY = 120  # ms without typing before the visible rows are rebuilt
+    _due = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.pending = False
+        # Queued: runs before the next paint, and several changes in one event build once.
+        self._due.connect(self.flush, Qt.ConnectionType.QueuedConnection)
+        self._typing = QTimer(self)
+        self._typing.setSingleShot(True)
+        self._typing.setInterval(self.SEARCH_DELAY)
+        self._typing.timeout.connect(self.flush)
+
+    def build(self):
+        """Return the new content widget. Set by the owner or a subclass."""
+        raise NotImplementedError
+
+    def rebuild(self, typing=False):
+        self.pending = True
+        if self.isVisible():
+            if typing:
+                self._typing.start()
+            else:
+                self._due.emit()
+
+    def flush(self):
+        if not self.pending:
+            return
+        self.pending = False
+        scroll = self.verticalScrollBar().value()
+        content = self.build()
+        old = self.takeWidget()
+        self.setWidget(content)
+        if old:
+            old.deleteLater()
+        self.updateGeometry()
+        self.verticalScrollBar().setValue(scroll)
+
+    def widget(self):
+        self.flush()
+        return super().widget()
+
+    def showEvent(self, event):
+        if self.pending:
+            self._due.emit()
+        super().showEvent(event)
 
 
 class InputMeter(QWidget):
@@ -157,17 +217,20 @@ class DictationPanel(QFrame):
         self.banner = QLabel()
         self.banner.setScaledContents(True)
         self.banner.setMinimumSize(0, 0)
-        self.banner.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        # Height must not be Ignored: height-for-width then counts it as 0 and the tiles cover it.
+        self.banner.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.banner.setPixmap(wave())
-        self.banner.setMinimumHeight(225)
+        self.banner.setFixedHeight(225)
         top = QVBoxLayout(self.banner)
-        top.setContentsMargins(4, 22, 4, 4)
+        top.setContentsMargins(4, 22, 16, 4)
         line = QHBoxLayout()
         self.greeting = QLabel()
         self.greeting.setObjectName("greeting")
         line.addWidget(self.greeting, 1)
-        self.search = icon_button("search", "Search notes")
-        line.addWidget(self.search)
+        self.search = QPushButton("Search notes")
+        self.search.setProperty("neyra_icon", "search")
+        self.search.setIcon(icon("search", 18))
+        line.addWidget(self.search, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addLayout(line)
         self.title = QLabel("Ready when you are.")
         self.title.setObjectName("captureTitle")
@@ -278,6 +341,8 @@ class NotetakerPanel(QWidget):
     intro_dismissed = Signal()
     settings_requested = Signal()
     record_updated = Signal()
+    refreshed = Signal()
+    empty_start = Signal()
     options_changed = Signal()
     retry_requested = Signal()
     discard_requested = Signal()
@@ -310,7 +375,7 @@ class NotetakerPanel(QWidget):
         header.addWidget(self.start_button)
         root.addLayout(header)
 
-        overview = QFrame()
+        self.overview = overview = QFrame()
         overview.setObjectName("meetingOverview")
         overview_box = QVBoxLayout(overview)
         overview_box.setContentsMargins(20, 16, 20, 24)
@@ -400,6 +465,10 @@ class NotetakerPanel(QWidget):
         overview_box.addWidget(model_credit)
         root.addWidget(overview)
 
+        self.history_box = QWidget()
+        history = QVBoxLayout(self.history_box)
+        history.setContentsMargins(0, 0, 0, 0)
+        history.setSpacing(12)
         tabs = QHBoxLayout()
         tab = QLabel("Past notes")
         tab.setObjectName("pastNotes")
@@ -413,17 +482,22 @@ class NotetakerPanel(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(280)
         self.search.hide()
-        self.search.textChanged.connect(self.refresh)
+        self.search.textChanged.connect(lambda: self.feed.rebuild(typing=True))
         tabs.addWidget(self.search)
         search_button = icon_button("search", "Search meeting notes")
         search_button.clicked.connect(self.toggle_search)
         tabs.addWidget(search_button)
-        root.addLayout(tabs)
-        self.feed = QScrollArea()
-        self.feed.setWidgetResizable(True)
-        self.feed.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        root.addWidget(self.feed, 1)
+        history.addLayout(tabs)
+        self.feed = LazyFeed()
+        self.feed.build = self.build_cards
+        history.addWidget(self.feed, 1)
+        root.addWidget(self.history_box, 1)
         self.refresh()
+
+    def show_section(self, section):
+        """"options" is recording only, "history" is saved meetings only, "all" is both."""
+        self.overview.setVisible(section != "history")
+        self.history_box.setVisible(section != "options")
 
     def dismiss_intro(self):
         self._show_intro = False
@@ -481,14 +555,18 @@ class NotetakerPanel(QWidget):
         seconds = int(time.monotonic() - self.started_at)
         self.capture_title.setText(f"Recording meeting  {seconds // 60:02d}:{seconds % 60:02d}")
 
-    def refresh(self, *_):
+    def refresh(self):
+        self.count.setText(f"{len(self.records)} saved" if self.records else "")
+        self.feed.rebuild()
+        self.refreshed.emit()
+
+    def build_cards(self):
         query = self.search.text().casefold().strip()
         content = QWidget()
         box = QVBoxLayout(content)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(10)
-        matches = [record for record in reversed(self.records) if query in " ".join((record["text"], record.get("title", ""), " ".join(topic["name"] for topic in record.get("topics", [])))).casefold()]
-        self.count.setText(f"{len(self.records)} saved" if self.records else "")
+        matches = [record for record in reversed(self.records) if not query or query in " ".join((record["text"], record.get("title", ""), " ".join(topic["name"] for topic in record.get("topics", [])))).casefold()]
         for record in matches:
             card = QFrame()
             card.setObjectName("meetingCard")
@@ -513,7 +591,7 @@ class NotetakerPanel(QWidget):
                 tags.setTextFormat(Qt.TextFormat.PlainText)
                 tags.setWordWrap(True)
                 text.addWidget(tags)
-            summary, _ = meeting_brief(record["text"])
+            summary, _ = meeting_brief(record["text"][:1000])  # the card shows 155 characters
             preview = QLabel(summary[:155] + ("..." if len(summary) > 155 else ""))
             preview.setObjectName("muted")
             preview.setTextFormat(Qt.TextFormat.PlainText)
@@ -521,6 +599,7 @@ class NotetakerPanel(QWidget):
             text.addWidget(preview)
             row.addLayout(text, 1)
             open_button = QPushButton("Open notes")
+            open_button.setAutoDefault(False)
             open_button.clicked.connect(lambda checked=False, value=record: self.open_meeting(value))
             row.addWidget(open_button)
             more = icon_button("more", "Meeting options")
@@ -542,12 +621,14 @@ class NotetakerPanel(QWidget):
             text = QLabel("No matching meetings" if query else "Your meetings will appear here")
             text.setObjectName("muted")
             row.addWidget(text, 1)
+            if not query:
+                start = QPushButton("Record a meeting")
+                start.setAutoDefault(False)
+                start.clicked.connect(self.empty_start)
+                row.addWidget(start)
             box.addWidget(empty)
         box.addStretch()
-        old = self.feed.takeWidget()
-        self.feed.setWidget(content)
-        if old:
-            old.deleteLater()
+        return content
 
     def open_meeting(self, record):
         dialog = QDialog(self)
@@ -618,15 +699,49 @@ class NotetakerPanel(QWidget):
             dialog.deleteLater()
 
 
-class TranscriptFeed(QScrollArea):
+class NoteRow(QFrame):
+    """A note card whose copy button shows its icon on hover or keyboard focus."""
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("transcriptRow")
+        self.copy = icon_button("copy", "Copy note")
+        # Without this property a theme change would not repaint the hidden icon back in.
+        self.copy.setProperty("neyra_icon", None)
+        self.copy.setIcon(QIcon())
+        self.copy.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # a click must keep the text selection
+        self.copy.installEventFilter(self)
+
+    def show_copy(self, visible):
+        self.copy.setIcon(icon("copy", 18) if visible else QIcon())
+
+    def enterEvent(self, event):
+        self.show_copy(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.show_copy(self.copy.hasFocus())
+        super().leaveEvent(event)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.FocusIn:
+            self.show_copy(True)
+        elif event.type() == QEvent.Type.FocusOut:
+            self.show_copy(self.underMouse())
+        return False
+
+
+class TranscriptFeed(LazyFeed):
     PAGE = 50  # rows built at once; search still covers every note
     open_meeting = Signal(object)
     delete_requested = Signal(object)
+    edit_requested = Signal(object)
+    pin_requested = Signal(object)
+    tags_requested = Signal(object)
+    correction_requested = Signal(str)  # text selected on the card, may be empty
+    word_requested = Signal(str)
 
     def __init__(self):
         super().__init__()
-        self.setWidgetResizable(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.records = []
         self.query = ""
         self.show_first_date = True
@@ -643,26 +758,38 @@ class TranscriptFeed(QScrollArea):
         if query is not None:
             self.query = query.casefold().strip()
             self.limit = self.PAGE
-        scroll = self.verticalScrollBar().value()
+        self.rebuild(typing=query is not None and records is None)
+
+    def build(self):
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(6)
         found = 0
         symbols = {}
+        heading = None
+        today = date.today()
         entries = [(record, False) for record in self.records] + [(record, True) for record in self.meetings]
-        for record, meeting in sorted(reversed(entries), key=lambda entry: entry[0]["time"], reverse=True):
-            if self.query and self.query not in (record.get("title", "") + " " + record["text"]).casefold():
+        for record, meeting in sorted(reversed(entries), key=lambda entry: (bool(entry[0].get("pinned")), entry[0]["time"]), reverse=True):
+            tags = record.get("tags", [])
+            if self.query and self.query not in " ".join([record.get("title", ""), record["text"], *tags]).casefold():
                 continue
             found += 1
             if found > self.limit:
                 continue
             stamp = datetime.fromisoformat(record["time"])
-            row = QFrame()
-            row.setObjectName("transcriptRow")
+            day = stamp.date()
+            group = ("Pinned" if record.get("pinned") else "Today" if day == today
+                     else "Yesterday" if day == today - timedelta(days=1) else stamp.strftime("%d %B %Y"))
+            if group != heading:
+                heading = group
+                header = QLabel(group)
+                header.setObjectName("sectionTitle")
+                layout.addWidget(header)
+            row = NoteRow()
             cells = QHBoxLayout(row)
-            cells.setContentsMargins(22, 19, 18, 19)
-            cells.setSpacing(15)
+            cells.setContentsMargins(14, 8, 10, 8)
+            cells.setSpacing(10)
             mark = QLabel()
             symbol = "calendar" if meeting else "notes"
             mark.setProperty("symbol", symbol)
@@ -671,21 +798,35 @@ class TranscriptFeed(QScrollArea):
             mark.setPixmap(symbols[symbol])
             cells.addWidget(mark)
             lines = QVBoxLayout()
+            lines.setSpacing(2)
             text = QLabel((record.get("title") or record["text"]) if meeting else record["text"])
             text.setTextFormat(Qt.TextFormat.PlainText)
             text.setWordWrap(True)
             text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             text.setObjectName("rowTitle")
             lines.addWidget(text)
-            when = QLabel(stamp.strftime("%d %b  ·  %H:%M"))
-            when.setObjectName("muted")
-            lines.addWidget(when)
+            when = stamp.strftime("%d %b  ·  %H:%M" if record.get("pinned") else "%H:%M")
+            meta = QLabel("  ·  ".join([when, *(f"#{tag}" for tag in tags)]))
+            meta.setTextFormat(Qt.TextFormat.PlainText)
+            meta.setWordWrap(True)
+            meta.setObjectName("muted")
+            lines.addWidget(meta)
             cells.addLayout(lines, 1)
+            copy = lambda _=False, value=record["text"]: QApplication.clipboard().setText(value)
+            row.copy.clicked.connect(copy)
+            cells.addWidget(row.copy)
             more = icon_button("more", "Note options")
+            more.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             menu = QMenu(more)
             if meeting:
                 menu.addAction("Open meeting", lambda _=False, r=record: self.open_meeting.emit(r))
-            menu.addAction("Copy text", lambda _=False, value=record["text"]: QApplication.clipboard().setText(value))
+            else:
+                menu.addAction("Edit transcript...", lambda _=False, r=record: self.edit_requested.emit(r))
+            menu.addAction("Copy text", copy)
+            menu.addAction("Unpin" if record.get("pinned") else "Pin", lambda _=False, r=record: self.pin_requested.emit(r))
+            menu.addAction("Edit tags...", lambda _=False, r=record: self.tags_requested.emit(r))
+            menu.addAction("Add correction...", lambda _=False, label=text: self.correction_requested.emit(label.selectedText()))
+            menu.addAction("Add to dictionary...", lambda _=False, label=text: self.word_requested.emit(label.selectedText()))
             if not meeting:
                 menu.addAction("Delete transcript", lambda _=False, value=record: self.delete_requested.emit(value))
             more.setMenu(menu)
@@ -715,8 +856,4 @@ class TranscriptFeed(QScrollArea):
             box.addWidget(hint)
             layout.addWidget(empty)
         layout.addStretch()
-        old = self.takeWidget()
-        self.setWidget(content)
-        if old:
-            old.deleteLater()
-        self.verticalScrollBar().setValue(scroll)
+        return content

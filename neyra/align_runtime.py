@@ -97,12 +97,16 @@ def _read_wav(path, target_rate):
         count = math.floor(len(samples) * (target_rate / rate) + 0.5)
         if count > 2**31 - 1:
             raise ValueError("Invalid Align input: the audio is too long to resample.")
-        positions = np.arange(count, dtype=np.float64) * (rate / target_rate)
-        left = positions.astype(np.int64)
-        right = np.minimum(left + 1, len(samples) - 1)
-        fraction = (positions - left).astype(np.float32)
-        left = np.minimum(left, len(samples) - 1)
-        samples = samples[left] * (np.float32(1) - fraction) + samples[right] * fraction
+        resampled = np.empty(count, dtype=np.float32)
+        # Blocks keep the float64 positions of a long recording out of memory.
+        for start in range(0, count, 1 << 20):
+            positions = np.arange(start, min(start + (1 << 20), count), dtype=np.float64) * (rate / target_rate)
+            left = positions.astype(np.int64)
+            right = np.minimum(left + 1, len(samples) - 1)
+            fraction = (positions - left).astype(np.float32)
+            left = np.minimum(left, len(samples) - 1)
+            resampled[start:start + len(positions)] = samples[left] * (np.float32(1) - fraction) + samples[right] * fraction
+        samples = resampled
     if not len(samples):
         raise ValueError("Invalid Align input: the audio is empty.")
     return samples
@@ -128,30 +132,28 @@ def _log_mel(samples, config, filters):
     padded = np.concatenate((samples[np.minimum(np.arange(pad, 0, -1), len(samples) - 1)],
                              samples, samples[np.maximum(len(samples) - 2 - np.arange(pad), 0)]))
     count = 1 + (len(padded) - n) // hop
-    window = np.zeros(n, dtype=np.float32)
     length = config["win_length"]
     angles = np.float32(2) * np.float32(np.pi) * np.arange(length, dtype=np.float32) / np.float32(length)
     left = (n - length) // 2
-    window[left:left + length] = np.float32(0.5) - np.float32(0.5) * np.cos(angles)
+    window = np.float32(0.5) - np.float32(0.5) * np.cos(angles)
     # Keep the source's float32 DFT basis. An FFT changes its rounding behavior.
     angles = (np.float32(2) * np.float32(np.pi) * np.arange(bins, dtype=np.float32)[None, :]
               * np.arange(n, dtype=np.float32)[:, None] / np.float32(n))
-    cosine, sine = np.cos(angles), -np.sin(angles)
+    # Samples outside the window are zero and add nothing.
+    cosine = np.cos(angles)[left:left + length]
+    sine = -np.sin(angles)[left:left + length]
+    by_bin = filters.T.copy()
     output = np.empty((config["n_mels"], count), dtype=np.float32)
     for start in range(0, count, 128):
         end = min(start + 128, count)
         segment = padded[start * hop:(end - 1) * hop + n]
-        frames = np.lib.stride_tricks.sliding_window_view(segment, n)[::hop] * window
-        real = np.zeros((end - start, bins), dtype=np.float32)
-        imaginary = np.zeros_like(real)
+        frames = np.lib.stride_tricks.sliding_window_view(segment, n)[::hop, left:left + length] * window
         # Portable Matmul.gemm accumulates in sample order at float32 precision.
-        for t in range(n):
-            real += frames[:, t, None] * cosine[t]
-            imaginary += frames[:, t, None] * sine[t]
+        # So does einsum when the summed axis is not the last one; BLAS does not.
+        real = np.einsum("bt,tk->bk", frames, cosine)
+        imaginary = np.einsum("bt,tk->bk", frames, sine)
         power = real * real + imaginary * imaginary
-        mel = np.zeros((end - start, config["n_mels"]), dtype=np.float32)
-        for k in range(bins):
-            mel += power[:, k, None] * filters[:, k]
+        mel = np.einsum("bk,km->bm", power, by_bin)
         output[:, start:end] = np.log(mel + np.float32(config["log_eps"])).T
     return _normalize(output)
 
@@ -252,10 +254,10 @@ def _prediction(logits):
     width = len(logits)
     weights = np.exp(logits - np.max(logits)).astype(np.float64)
     total = weighted = 0.0
-    for frame, value in enumerate(weights):
-        total += float(value)
-        weighted += float(value) * frame
-    probabilities = weights / total
+    for frame, value in enumerate(weights.tolist()):
+        total += value
+        weighted += value * frame
+    probabilities = (weights / total).tolist()
     position = weighted / total
     variance = entropy = edge = 0.0
     # Swift's comparisons leave both maxima at zero for nonfinite predictions.
@@ -268,11 +270,11 @@ def _prediction(logits):
         if frame < 5 or frame >= width - 5:
             edge += probability
         if probability > first:
-            second, first = first, float(probability)
+            second, first = first, probability
         elif probability > second:
-            second = float(probability)
+            second = probability
     return (position, entropy / math.log(width), math.sqrt(variance) / width,
-            first, first - second, float(edge))
+            first, first - second, edge)
 
 
 def _stage(runner, logmel, centers, lexical, kinds, language_id, width):

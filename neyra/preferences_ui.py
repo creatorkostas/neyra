@@ -34,13 +34,15 @@ def description(text):
 
 class ShortcutsPanel(QScrollArea):
     apply_requested = Signal(object)
+    mode_changed = Signal()
 
     def __init__(self, settings):
         super().__init__()
+        from .ui import DashboardComboBox
         box = content(self)
         box.setContentsMargins(18, 16, 18, 16)
         box.setSpacing(10)
-        box.addWidget(description("Type a combination such as Ctrl+Alt+R. Win also accepts Cmd, Meta, or Super. Use a modifier with a letter, digit, Space, or F1–F12. Two modifiers alone are also supported."))
+        box.addWidget(description("Type a combination such as Ctrl+Alt+R. Win also accepts Cmd, Meta, or Super. Use a modifier with a letter, digit, Space, or F1–F12. Two modifiers alone, or a single F1–F12 key, are also supported."))
         self.fields = {}
         current = load_bindings(settings)
         for action, title in SHORTCUT_LABELS.items():
@@ -57,6 +59,21 @@ class ShortcutsPanel(QScrollArea):
             row.addWidget(field, 1)
             self.fields[action] = field
             box.addLayout(row)
+            if action == "dictation":
+                row = QHBoxLayout()
+                label = QLabel("Dictation key mode")
+                label.setMinimumWidth(170)
+                row.addWidget(label)
+                self.mode = DashboardComboBox()
+                self.mode.addItem("Hold to talk (release to stop)", "hold")
+                self.mode.addItem("Toggle (press to start, press again to stop)", "toggle")
+                self.mode.setCurrentIndex(max(0, self.mode.findData(settings.value("dictation_mode", "hold"))))
+                self.mode.setAccessibleName("Dictation key mode")
+                label.setBuddy(self.mode)
+                self.mode.currentIndexChanged.connect(lambda _: (
+                    settings.setValue("dictation_mode", self.mode.currentData()), self.mode_changed.emit()))
+                row.addWidget(self.mode, 1)
+                box.addLayout(row)
         row = QHBoxLayout()
         self.apply = QPushButton("Apply shortcuts")
         self.apply.setObjectName("primary")

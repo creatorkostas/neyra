@@ -44,6 +44,11 @@ companion = [
 
 [tool.uv]
 package = true
+# piper-tts pulls plain onnxruntime, which shares the `onnxruntime` module with
+# onnxruntime-webgpu; drop it where the WebGPU wheel is used or they overwrite each other.
+override-dependencies = [
+    "onnxruntime>=1.23,<2; sys_platform == 'darwin' or (sys_platform == 'linux' and platform_machine != 'x86_64') or (sys_platform == 'win32' and platform_machine != 'AMD64')",
+]
 
 [tool.ruff.lint]
 select = ["E9", "F63", "F7", "F82"]

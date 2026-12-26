@@ -1,6 +1,7 @@
 """Cancellable local Piper speech; downloads and audio stay off the GUI thread."""
 import hashlib
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import html
 import json
 import math
@@ -232,6 +233,8 @@ class PiperSpeech:
         self._stream_chars = 0
         self._closed = False
         self._thread = None
+        self._player = None
+        self._playing = None  # (cancel event, future) of the chunk being played; worker thread only
         self._voice = None
         self._loaded_voice_id = None
         self.voice_id = VOICE
@@ -348,13 +351,14 @@ class PiperSpeech:
                 size, digest = _FILES[name]
                 if not _verified(self.cache_dir / name, size, digest, cancel):
                     self._emit(self._on_status, "Downloading Piper voice (first use)")
-                _download(self.cache_dir, name, cancel, voice_id)
+                    _download(self.cache_dir, name, cancel, voice_id)
             _check_cancel(cancel)
             self._emit(self._on_status, "Loading Piper voice")
             # PiperVoice.load has no session options; its defaults use twice the RAM and every core.
             options = onnxruntime.SessionOptions()
             options.intra_op_num_threads = min(4, os.cpu_count() or 1)
             options.enable_cpu_mem_arena = False
+            options.enable_mem_reuse = False  # planning it takes seconds per load and saves no RAM for these voices
             options.add_session_config_entry("session.intra_op.allow_spinning", "0")
             config = json.loads((self.cache_dir / f"{voice_id}.onnx.json").read_text(encoding="utf-8"))
             self._voice = None  # never hold two voices
@@ -381,37 +385,62 @@ class PiperSpeech:
                       else voice.synthesize(sentence, syn_config=syn_config))
             for chunk in chunks:
                 _check_cancel(cancel)
-                _play(chunk, cancel)
+                self._finish_play(cancel)
+                _check_cancel(cancel)
+                # Play in the background so the next sentence is synthesized meanwhile.
+                future = self._player.submit(_play, chunk, cancel)
+                self._playing = cancel, future
+                future.add_done_callback(self._wake)
+
+    def _wake(self, _):
+        with self._condition:
+            self._condition.notify()
+
+    def _finish_play(self, cancel=None):
+        """Wait for the playing chunk and raise its error if it belongs to ``cancel``'s speech."""
+        if self._playing is not None:
+            (owner, future), self._playing = self._playing, None
+            error = future.exception()
+            if error is not None and owner is cancel:
+                raise error
 
     def _work(self):
+        self._player = ThreadPoolExecutor(1, thread_name_prefix="piper-playback")
         try:
             while True:
                 with self._condition:
-                    if not self._condition.wait_for(lambda: self._chunks or self._closed,
+                    if not self._condition.wait_for(lambda: self._chunks or self._closed
+                                                    or self._playing and self._playing[1].done(),
                                                     VOICE_IDLE_SECONDS if self._voice else None):
                         self._voice = None
                         continue
                     if self._closed:
                         return
-                    text = self._chunks.popleft()
+                    text = self._chunks.popleft() if self._chunks else ""  # "" when a chunk finished playing
                     cancel, voice_id, speed = self._cancel, self.voice_id, self.speed
-                    if text is None:
-                        self._busy = False
-                        self._stream_id = None
-                        self._emit(self._on_status, "Ready")
-                        continue
                 try:
+                    if not text:
+                        self._finish_play(cancel)
+                    if text is None:
+                        with self._condition:
+                            _check_cancel(cancel)
+                            self._busy = False
+                            self._stream_id = None
+                            self._emit(self._on_status, "Ready")
+                        continue
                     text = spoken_text(text)
                     _check_cancel(cancel)
                     if text:
                         self._speak_text(text, cancel, voice_id, speed)
                     _check_cancel(cancel)
                 except _Cancelled:
+                    self._finish_play()
                     with self._condition:
                         current = cancel is self._cancel
                     if current:
                         self._emit(self._on_status, "Stopped")
                 except Exception as exc:
+                    self._finish_play()  # let the sentence being heard end
                     if not cancel.is_set():
                         with self._condition:
                             if cancel is self._cancel:
@@ -419,4 +448,5 @@ class PiperSpeech:
                         self._emit(self._on_error, f"Piper speech unavailable: {exc}")
                         self._emit(self._on_status, "Speech unavailable")
         finally:
+            self._player.shutdown()
             self._voice = None

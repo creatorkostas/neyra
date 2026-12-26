@@ -12,5 +12,6 @@ dist/
 *.build/
 *.dist/
 *.onefile-build/
+/nuitka-crash-report.xml
 output/
 *.egg-info/

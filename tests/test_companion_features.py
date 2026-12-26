@@ -180,7 +180,7 @@ class NoteDeduplicationTests(unittest.TestCase):
         settings = Mock()
         settings.status.return_value = QSettings.Status.NoError
         owner = SimpleNamespace(save_history_toggle=Mock(), records=[], settings=settings,
-                                items=Mock(), refresh_notes_state=Mock())
+                                items=Mock(), refresh_items=Mock(), refresh_notes_state=Mock())
         owner.save_history_toggle.isChecked.return_value = True
         first = HistoryDashboard.add_transcript(owner, 'Synthetic durable note', remote_key='a' * 64)
         again = HistoryDashboard.add_transcript(owner, 'Synthetic durable note', remote_key='a' * 64)

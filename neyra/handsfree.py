@@ -8,7 +8,6 @@ import threading
 
 import numpy as np
 from PySide6.QtCore import QObject, Signal
-import webrtcvad
 
 from .audio import Microphone, RATE
 from .bundled import configure_bundled_runtime
@@ -347,6 +346,7 @@ class HandsFreeListener(QObject):
 
     def _worker(self, run):
         try:
+            import webrtcvad  # its package metadata lookup would slow every app start
             vad = webrtcvad.Vad(2)
             frames = self._frames(run)
             seed = self._detect(run, frames, vad)

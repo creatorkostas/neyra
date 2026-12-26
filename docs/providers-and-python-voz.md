@@ -2,8 +2,8 @@
 
 ## Settings
 
-Voice settings → Appearance switches between light and dark immediately and saves
-the selection. Voice settings → Assistant provider selects one of:
+Settings → General → Theme switches between light and dark immediately and saves
+the selection. Settings → AI → Assistant provider selects one of:
 
 | Provider | Configuration |
 | --- | --- |
@@ -84,7 +84,7 @@ normal install needs no configuration:
 | macOS | `onnxruntime` | CoreML |
 | Other | `onnxruntime` | CPU only |
 
-**Voice settings → Speech model → Voz runtime** selects the runtime. The variables
+**Settings → Voice → Speech model → Voz runtime** selects the runtime. The variables
 below override it for diagnosis and benchmarks, and disable that setting.
 
 `NEYRA_VOZ_DEVICE` accepts `auto` (default), `cpu`, `gpu`, `webgpu`, or `vulkan`.

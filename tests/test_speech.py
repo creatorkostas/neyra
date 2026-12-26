@@ -161,7 +161,8 @@ class PiperSpeechTests(unittest.TestCase):
             self.assertEqual(session.call_args.args, (str(self.cache / f"{speech.VOICE}.onnx"),))
             self.assertEqual(session.call_args.kwargs["providers"], ["CPUExecutionProvider"])
             self.assertFalse(session.call_args.kwargs["sess_options"].enable_cpu_mem_arena)
-            self.assertEqual(download.call_count, 2)
+            self.assertFalse(session.call_args.kwargs["sess_options"].enable_mem_reuse)
+            download.assert_not_called()  # verified files are hashed once, not again by the download
         self.assertFalse(errors)
 
     def test_idle_voice_is_released(self):
@@ -248,6 +249,59 @@ class PiperSpeechTests(unittest.TestCase):
             release.set()
         self.assertTrue(ready.wait(2))
         self.assertEqual([call.args[0] for call in self.play.call_args_list], ["First.", "Second.", "Third."])
+        self.assertFalse(errors)
+
+    def test_next_sentence_is_synthesized_while_the_first_one_plays(self):
+        voice, second = Mock(), threading.Event()
+        overlap = []
+
+        def synthesize(text):
+            if text == "Second.":
+                second.set()
+            yield text
+
+        voice.synthesize.side_effect = synthesize
+        self.play.side_effect = lambda chunk, cancel: overlap.append(second.wait(2)) if chunk == "First." else None
+        helper, errors, _, ready = self.helper(voice)
+        stream = helper.begin_stream()
+        helper.append_stream(stream, "First.")
+        helper.append_stream(stream, "Second.")
+        helper.finish_stream(stream)
+        self.assertTrue(ready.wait(3))
+        self.assertEqual(overlap, [True])
+        self.assertEqual([call.args[0] for call in self.play.call_args_list], ["First.", "Second."])
+        self.assertFalse(errors)
+
+    def test_playback_failure_is_reported_while_the_stream_waits_for_text(self):
+        voice = Mock()
+        voice.synthesize.side_effect = lambda text: iter([text])
+        self.play.side_effect = RuntimeError("speakers unplugged")
+        helper, errors, statuses, ready = self.helper(voice)
+        helper.append_stream(helper.begin_stream(), "First.")
+        self.assertTrue(ready.wait(2))
+        self.assertIn("speakers unplugged", errors[0])
+        self.assertFalse(helper.is_busy)
+
+    def test_stop_during_background_playback_reports_stopped_once(self):
+        voice, entered = Mock(), threading.Event()
+        voice.synthesize.side_effect = lambda text: iter([text])
+
+        def play(chunk, cancel):
+            entered.set()
+            cancel.wait(2)
+            speech._check_cancel(cancel)
+
+        self.play.side_effect = play
+        helper, errors, statuses, _ = self.helper(voice)
+        helper.append_stream(helper.begin_stream(), "First.")
+        self.assertTrue(entered.wait(1))
+        helper.stop()
+        deadline = time.monotonic() + 2
+        while "Stopped" not in statuses and time.monotonic() < deadline:
+            time.sleep(0.01)
+        helper.close()
+        helper._thread.join(2)
+        self.assertEqual(statuses.count("Stopped"), 1)
         self.assertFalse(errors)
 
     def test_stop_and_new_speech_invalidate_stream_tokens_and_queued_chunks(self):

@@ -3,9 +3,9 @@ from datetime import datetime
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
-    QScrollArea, QVBoxLayout, QWidget,
+    QVBoxLayout, QWidget,
 )
-from .ui import icon, icon_button
+from .ui import LazyFeed, icon, icon_button
 from .themes import stylesheet
 
 
@@ -87,9 +87,22 @@ class RemindersPanel(QWidget):
         self.count = QLabel("No upcoming reminders", self)
         self.count.setObjectName("sectionTitle")
         self.count.hide()
-        self.feed = QScrollArea()
-        self.feed.setWidgetResizable(True)
-        self.feed.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.bare = QWidget()
+        bare = QVBoxLayout(self.bare)
+        bare.setContentsMargins(0, 0, 0, 0)
+        bare.setSpacing(10)
+        self.empty = QLabel()
+        self.empty.setObjectName("muted")
+        self.empty.setWordWrap(True)  # outside the scroll area its full line would widen the window
+        bare.addWidget(self.empty)
+        self.empty_add = QPushButton("Add a reminder")
+        self.empty_add.setObjectName("primary")
+        self.empty_add.setAutoDefault(False)
+        self.empty_add.clicked.connect(self.add_first)
+        bare.addWidget(self.empty_add, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.bare)
+        self.feed = LazyFeed()
+        self.feed.build = self.build_rows
         layout.addWidget(self.feed, 1)
         self.refresh([])
 
@@ -102,10 +115,15 @@ class RemindersPanel(QWidget):
         self.completed = completed
         for index, button in enumerate(self.filters):
             button.setChecked(index == completed)
-        for widget, done in self.groups:
-            widget.setVisible(done == completed)
-        self.empty.setVisible(not any(done == completed for _, done in self.groups))
-        self.empty.setText("No completed reminders." if completed else "No upcoming reminders.")
+        self.feed.rebuild()
+        self.bare.setVisible(not any((record["status"] == "done") == completed for record in self.records))
+        self.empty_add.setVisible(not completed)
+        self.empty.setText("No completed reminders." if completed else
+                           'No upcoming reminders. Try "remind me in an hour to take out the garbage".')
+
+    def add_first(self):
+        self.form.show()
+        self.command.setFocus()
 
     def submit(self):
         self.command_submitted.emit(self.command.text())
@@ -119,32 +137,33 @@ class RemindersPanel(QWidget):
         self.add_button.setEnabled(not busy)
 
     def refresh(self, records):
+        self.records = records
+        pending = sum(record["status"] == "pending" for record in records)
+        self.count.setText(f"{pending} upcoming reminder{'s' if pending != 1 else ''}")
+        self.filter(self.completed)
+        self.records_changed.emit(records)
+
+    def build_rows(self):
+        records = self.records
         pending = sorted((r for r in records if r["status"] == "pending"), key=lambda r: r["due_at"])
         fired = sorted((r for r in records if r["status"] == "fired"), key=lambda r: r["due_at"], reverse=True)
         done = sorted((r for r in records if r["status"] == "done"), key=lambda r: r["due_at"], reverse=True)
-        self.count.setText(f"{len(pending)} upcoming reminder{'s' if len(pending) != 1 else ''}")
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-        self.groups = []
-        self.empty = QLabel()
-        self.empty.setObjectName("muted")
-        layout.addWidget(self.empty)
         for title, group in (("Upcoming", pending), ("Recent reminders", fired), ("Done", done)):
-            if not group:
+            if not group or (title == "Done") != self.completed:
                 continue
             section = QLabel(title)
             section.setObjectName("muted")
             layout.addWidget(section)
-            self.groups.append((section, title == "Done"))
             for record in group:
                 row = QFrame()
                 row.setObjectName("settingsCard")
                 cells = QHBoxLayout(row)
                 cells.setContentsMargins(18, 14, 14, 14)
                 done = record["status"] == "done"
-                self.groups.append((row, done))
                 check = QCheckBox()
                 check.setAccessibleName("Complete " + record["text"])
                 check.setChecked(done)
@@ -189,14 +208,7 @@ class RemindersPanel(QWidget):
                 cells.addWidget(remove)
                 layout.addWidget(row)
         layout.addStretch()
-        scroll = self.feed.verticalScrollBar().value()
-        old = self.feed.takeWidget()
-        self.feed.setWidget(content)
-        if old:
-            old.deleteLater()
-        self.feed.verticalScrollBar().setValue(scroll)
-        self.filter(self.completed)
-        self.records_changed.emit(records)
+        return content
 
 
 class ReminderAlert(QDialog):

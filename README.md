@@ -2,9 +2,9 @@
 
 A local dictation dashboard and floating recording overlay for Windows 10/11, Linux, and Apple silicon Macs. Cactus Whistle recognizes English and shows live text every few seconds. Desert Ant Voz supports 25 languages and produces its transcript after recording stops. Whistle runs on your CPU; Voz uses a supported GPU when there is one. X11 has the best Linux shortcut support; see the Wayland limitations below.
 
-PC audio is muted while you record dictation, reminder commands, or assistant commands, and its previous mute state is restored when you stop. Disable **Mute PC audio while I speak** under **Voice settings → Microphone / models → Desktop**. Meeting recording and microphone testing keep PC audio available.
+PC audio is muted while you record dictation, reminder commands, or assistant commands, and its previous mute state is restored when you stop. Disable **Mute PC audio while I speak** under **Settings → Voice → Microphone**. Meeting recording and microphone testing keep PC audio available.
 
-**Analytics**, beside Voice settings, shows statistics for saved dictations and meetings, plus ChatGPT tokens reported for the selected account's Neyra requests. Token tracking starts with this version and includes input/output tokens from intent recognition and assistant features; it does not include usage from other apps. Deleting saved notes changes the saved-note statistics. No transcripts or prompts are stored in token analytics.
+**Analytics**, above Settings in the sidebar, shows statistics for saved dictations and meetings, plus ChatGPT tokens reported for the selected account's Neyra requests. Token tracking starts with this version and includes input/output tokens from intent recognition and assistant features; it does not include usage from other apps. Deleting saved notes changes the saved-note statistics. No transcripts or prompts are stored in token analytics.
 
 Account controls show 5-hour and weekly quota availability. The supported ChatGPT sign-in flow does not expose those percentages to Neyra; use the account-limits link to see current plan usage in ChatGPT.
 
@@ -12,7 +12,7 @@ Account controls show 5-hour and weekly quota availability. The supported ChatGP
 
 Neyra opens to **Home**, with a compact capture bar, recent notes, upcoming
 reminders, and quick actions. **Notes** contains dictations and meeting notes.
-**Reminders** and **Assistant** have their own tabs. Open **Voice settings** for
+**Reminders** and **Assistant** have their own tabs. Open **Settings** for
 microphone and model choices, Dictionary, Snippets, and Formatting.
 
 Neyra is a useful local speech-to-text tool in an early state. Its default Needle Whistle model is small and uses very little RAM. Transcription results are usable, but not exceptional.
@@ -32,7 +32,7 @@ uv run python -m neyra.main
 
 This uses the Python 3.12 version specified in `.python-version`.
 
-In **Voice settings**, choose **Whistle** for live text or **Voz** for a final transcript after recording stops. Selecting an engine loads its model in the background. Voz downloads about 1.2 GB on first use and caches the files locally. On a GPU its weights live in about 1.2 GB of video memory and Windows reserves about as much system memory (commit) until Voz unloads. On the CPU it uses 2–3 GB of RAM and at most four inference threads. **Voz runtime** chooses Automatic, Vulkan, WebGPU, or CPU; the model status shows which one is running. **Unload Voz after idle for** frees that memory after 1 to 60 minutes without a recording, and Voz reloads when you next start recording. The default is Unlimited, which keeps it loaded. Switching to Whistle unloads Voz.
+In **Settings → Voice → Speech model**, choose **Whistle** for live text or **Voz** for a final transcript after recording stops. Selecting an engine loads its model in the background. Voz downloads about 1.2 GB on first use and caches the files locally. On a GPU its weights live in about 1.2 GB of video memory and Windows reserves about as much system memory (commit) until Voz unloads. On the CPU it uses 2–3 GB of RAM and at most four inference threads. **Voz runtime** chooses Automatic, Vulkan, WebGPU, or CPU; the model status shows which one is running. **Unload Voz after idle for** frees that memory after 1 to 60 minutes without a recording, and Voz reloads when you next start recording. The default is Unlimited, which keeps it loaded. Switching to Whistle unloads Voz.
 
 The Home capture bar shows model loading and transcription status. Voz uses Python and ONNX Runtime, runs the encoder on the GPU through Vulkan on Windows, WebGPU on Linux, or CoreML on macOS, and needs no Node.js installation. Model weights download on first use. See [providers and Python Voz](docs/providers-and-python-voz.md) for setup, measured results, and current validation limits.
 
@@ -42,13 +42,13 @@ The early [Android companion](https://github.com/creatorkostas/neyra-android)
 can discover this computer, save spoken or typed notes, and sync reminders on
 the same local network. Install optional dependencies with
 `uv sync --locked --extra companion`, then open **Android companion** in the
-tray, Home, or **Voice settings**. The service is opt-in and
+tray, Home, or **Settings → General**. The service is opt-in and
 uses encrypted connections with explicit phone pairing.
 See [companion setup and limitations](docs/android-companion.md).
 
 ## Set up dictation
 
-1. Open **Voice settings → Microphone** and select an input, or use **System default**. The same choice applies to Notetaker.
+1. Open **Settings → Voice → Microphone** and select an input, or use **System default**. The same choice applies to Notetaker.
 2. Click **Test microphone** and speak. The meter shows the input level; the test does not save audio. Stop the test when finished. Changing pages, closing the window, or starting a recording also stops the test.
 3. Choose a speech model. Whistle starts loading when Neyra opens; selecting Voz starts its first download or loads its cached model.
 4. Hold **Ctrl + Win** while another app has focus, then release to transcribe and paste. You can also use **Start dictation** on the dashboard. Dashboard recordings copy their result and appear in history without pasting back into Neyra.
@@ -57,7 +57,7 @@ If a selected microphone is disconnected, Neyra asks you to choose another input
 
 ## Customize shortcuts
 
-Open **Voice settings → Shortcuts** to change all five keyboard combinations.
+Open **Settings → General → Shortcuts** to change all five keyboard combinations.
 Type a combination such as `Ctrl+Alt+D`, then select **Apply shortcuts**. Changes
 apply immediately and are remembered after restart. **Restore defaults** resets
 the combinations. Finish recording and release the keys before applying changes.
@@ -72,14 +72,18 @@ Wayland still requires the desktop's own shortcut integration.
 
 **Dictionary** stores recognition hints for Whistle. Voz does not support these hints. Under **Vocabulary corrections**, enter a misheard phrase and its intended spelling, then click **Save correction**. Corrections match whole words or phrases without case sensitivity and apply to new dictations from either engine. Select an existing row to update it or remove it. Corrections run before output formatting and snippet expansion. They do not change meeting words or timestamps.
 
-Dictation history stays on this computer and retains the latest 500 entries. Search the feed, copy an entry, or delete it from its menu. **Clear history** asks for confirmation and removes saved dictations. Meeting notes are separate. Under **Voice settings → Local history**, turn off **Save new dictations to history** to stop saving new entries. Results still copy to your clipboard; this setting does not delete existing history or clear the system clipboard.
+Dictation history stays on this computer and retains the latest 500 entries. Search the feed, copy an entry, or delete it from its menu. **Clear history** asks for confirmation and removes saved dictations. Meeting notes are separate. Under **Settings → Data → Local history**, turn off **Save new dictations to history** to stop saving new entries. Results still copy to your clipboard; this setting does not delete existing history or clear the system clipboard.
+
+**Dictation key.** Under **Settings → General → Shortcuts**, change the key (a combination, or F1–F12 alone) and choose **Hold to talk** or **Toggle** (press to start, press again to stop).
+
+**ChatGPT cleanup** is an optional transcription style on the Formatting page. It sends each dictation and your editable cleanup prompt to the signed-in ChatGPT account (GPT-6 Luna, low effort), and falls back to local cleanup if the request fails. The other styles run entirely on this computer.
 
 ## Export notes and back up data
 
 Choose **Notes → Export notes** to save all dictations and meetings as Markdown
 or plain text. The export includes note dates, titles, and transcript text.
 
-Under **Voice settings → Data**, choose **Create backup** for a JSON backup of
+Under **Settings → Data → Data & backup**, choose **Create backup** for a JSON backup of
 notes, reminders, vocabulary, snippets, agenda, shortcuts, and portable settings.
 Backups contain personal text and are not encrypted. Keep them somewhere private.
 ChatGPT credentials, custom executable paths, microphone selection, and login
@@ -93,7 +97,7 @@ a successful restore. Reopen it to load the restored data. Restore accepts versi
 
 ## Keep Neyra available
 
-Enable **Voice settings → Start Neyra at login** to create a per-user startup entry. Windows uses Neyra's value in the current user's Run registry key; Linux uses `$XDG_CONFIG_HOME/autostart/neyra.desktop`, or `~/.config/autostart/neyra.desktop`. Turn the option off to remove Neyra's entry. Keep the app at the same location, or toggle the option off and on after moving it.
+Enable **Settings → General → Startup & tray → Start Neyra at login** to create a per-user startup entry. Windows uses Neyra's value in the current user's Run registry key; Linux uses `$XDG_CONFIG_HOME/autostart/neyra.desktop`, or `~/.config/autostart/neyra.desktop`. Turn the option off to remove Neyra's entry. Keep the app at the same location, or toggle the option off and on after moving it.
 
 Normal launches open the dashboard. Login startup passes `--background` to open in the tray. If the desktop has no tray, Neyra opens the dashboard and closing it quits the app. With a tray available, **Keep running in the tray when I close the window** controls closing behavior. The tray menu shows recording state and offers dictation controls, Stop Notetaker, Copy last transcript, Settings, and Quit. Quit stops audio capture and closes the inference runtimes.
 
@@ -147,11 +151,11 @@ Assistant speech uses the selected local transcription engine and does not paste
 
 Click **Continue with ChatGPT** and complete the browser sign-in. Neyra uses OpenAI's documented [open-source ChatGPT sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), with its own registration and a local callback. No API key or separately installed Codex CLI is needed. Your account must grant ChatGPT plan usage to Neyra.
 
-**Spoken assistant answers:** replies requested through the assistant shortcut are read by local Piper sentence by sentence while ChatGPT is still responding. Disable **Read assistant answers aloud** under **Voice settings → Microphone / models → Assistant voice** to keep replies silent and use normal text formatting. Voice replies ask ChatGPT for brief spoken prose, without Markdown, code blocks, symbolic citations, or braces. Structured command routing and task extraction retain their JSON format; only answer text inside the routing response is streamed to speech. Incomplete responses are not cached or remembered, and queued speech is stopped on cancellation or a stream error. Starting a recording or choosing **Stop voice** interrupts playback.
+**Spoken assistant answers:** replies requested through the assistant shortcut are read by local Piper sentence by sentence while ChatGPT is still responding. Disable **Read assistant answers aloud** under **Settings → Voice → Assistant voice** to keep replies silent and use normal text formatting. Voice replies ask ChatGPT for brief spoken prose, without Markdown, code blocks, symbolic citations, or braces. Structured command routing and task extraction retain their JSON format; only answer text inside the routing response is streamed to speech. Incomplete responses are not cached or remembered, and queued speech is stopped on cancellation or a stream error. Starting a recording or choosing **Stop voice** interrupts playback.
 
-Choose US English Lessac, British English Alan, or Greek Rapunzelina under **Voice settings → Assistant voice**. Preview the selected voice and set speed from **0.75× to 1.5×**. Voices download separately on first use with pinned checksums; the default Lessac voice is about 63 MB. Subsequent synthesis works offline. Supported English/Greek translations can automatically use a matching voice; other languages use your selected voice and may be pronounced poorly. The **Read aloud** button remains an explicit way to read the daily briefing. See [third-party notices](THIRD_PARTY_NOTICES.md) for Piper and voice licensing.
+Choose US English Lessac, British English Alan, or Greek Rapunzelina under **Settings → Voice → Assistant voice**. Preview the selected voice and set speed from **0.75× to 1.5×**. Voices download separately on first use with pinned checksums; the default Lessac voice is about 63 MB. Subsequent synthesis works offline. Supported English/Greek translations can automatically use a matching voice; other languages use your selected voice and may be pronounced poorly. The **Read aloud** button remains an explicit way to read the daily briefing. See [third-party notices](THIRD_PARTY_NOTICES.md) for Piper and voice licensing.
 
-**Recent conversation:** Neyra remembers up to four completed request/answer pairs for 10 minutes, within a 12,000-character budget. This lets you say “make that shorter,” “translate that,” or “remind me in an hour to do that.” Memory is account-specific, stays in RAM, and is cleared on account changes, sign-out, or shutdown. Say **“forget our conversation”**, choose **Clear conversation**, or disable **Remember recent conversation** under **Voice settings → Assistant voice**. Editing a note-search question does not erase the conversation.
+**Recent conversation:** Neyra remembers up to four completed request/answer pairs for 10 minutes, within a 12,000-character budget. This lets you say “make that shorter,” “translate that,” or “remind me in an hour to do that.” Memory is account-specific, stays in RAM, and is cleared on account changes, sign-out, or shutdown. Say **“forget our conversation”**, choose **Clear conversation**, or disable **Remember recent conversation** under **Settings → Voice → Assistant voice**. Editing a note-search question does not erase the conversation.
 
 **Screen questions:** say “based on what I see on the screen…” or “what am I looking at?” while using the assistant shortcut. Neyra captures the display under your pointer, hides its floating overlay, and sends one image with that question to ChatGPT. It does not capture all monitors or continuously watch the screen. The JPEG is limited to a 1920-pixel long edge and 4 MB, stays in memory, and is not saved in history or the response cache. The answer may be kept as text in recent conversation. To ask about a changed screen, make a new screen request. Capture needs desktop permission; Wayland or macOS sessions may deny it. Images can use additional account tokens.
 
@@ -188,6 +192,8 @@ On native Wayland, use **Speak command** in Assistant and copy text manually int
 uv sync --extra build
 uv run python scripts/build.py --onefile
 ```
+
+Or run `./build.sh --onefile` (one executable) or `./build.sh --dir` (folder). On Windows, use `build.bat` with the same flags.
 
 The build script bundles the Whistle and Needle 3 weights plus their native engine. Python ONNX Runtime replaces the former Voz Node packages. Voz model weights remain a first-use download.
 
@@ -326,7 +332,7 @@ Assistant checks cover command restrictions, clipboard preservation, reviewed so
 ## Troubleshooting
 
 - **Model errors:** test `needle whistle playground` for Whistle. For Voz, run `uv sync --locked` and allow internet access for its first model download, or configure `NEYRA_VOZ_MODEL_DIR`.
-- **Voz runs on the CPU:** the model status in Voice settings shows the runtime in use. Choose another under **Voz runtime**; see [execution providers](docs/providers-and-python-voz.md) for driver requirements and `scripts/benchmark_voz.py`.
+- **Voz runs on the CPU:** the model status in Settings → Voice → Speech model shows the runtime in use. Choose another under **Voz runtime**; see [execution providers](docs/providers-and-python-voz.md) for driver requirements and `scripts/benchmark_voz.py`.
 - **No mic:** check OS microphone permissions, default input device, and PortAudio availability.
 - **No shortcuts on Wayland:** expected. Use tray and configure compositor bindings if needed.
 - **Text didn't paste:** use tray → Copy last transcript; verify focus and clipboard tools.
@@ -349,7 +355,7 @@ The project is a renamed prototype, not a validated distributable release. Test 
 
 ## Providers, themes, and local tools
 
-Voice settings now includes an Appearance button and assistant provider controls.
+Settings → General → Theme switches light and dark; Settings → AI holds the assistant provider.
 Choose ChatGPT, a local compatible model server, OpenCode API, OpenCode CLI, or
 no assistant. Natural-language tool routing uses local Needle 3 independently.
 See [setup and runtime details](docs/providers-and-python-voz.md).

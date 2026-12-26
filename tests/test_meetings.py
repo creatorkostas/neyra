@@ -290,6 +290,51 @@ class MeetingTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertTrue(errors)
 
+    def test_native_bridge_close_during_request_write_reports_shutdown(self):
+        bridge = MeetingModels()
+        popen = subprocess.Popen
+        writing, closed = threading.Event(), threading.Event()
+        def launch(*args, **kwargs):
+            kwargs.pop("cwd", None)
+            process = popen([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
+            write = process.stdin.write
+            def paused_write(text):
+                writing.set()
+                closed.wait(10)
+                return write(text)
+            process.stdin.write = paused_write
+            return process
+        errors = []
+        def run():
+            try:
+                bridge.request({"operation": "check"})
+            except Exception as exc:
+                errors.append(repr(exc))
+        with patch("neyra.meeting.subprocess.Popen", side_effect=launch):
+            thread = threading.Thread(target=run)
+            thread.start()
+            self.assertTrue(writing.wait(10))
+            process = bridge._process
+            bridge.close()
+            closed.set()
+            thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [repr(RuntimeError("Neyra is shutting down."))])
+        self.assertTrue(process.stdin.closed)
+        self.assertIsNotNone(process.poll())
+
+    def test_native_bridge_reports_child_error_when_request_is_not_read(self):
+        bridge = MeetingModels()
+        self.addCleanup(bridge.close)
+        popen = subprocess.Popen
+        code = "import json; print(json.dumps({'event':'error','message':'Request rejected.'}),flush=True)"
+        def launch(*args, **kwargs):
+            kwargs.pop("cwd", None)
+            return popen([sys.executable, "-c", code], **kwargs)
+        with patch("neyra.meeting.subprocess.Popen", side_effect=launch), \
+                self.assertRaisesRegex(RuntimeError, "Request rejected"):
+            bridge.request({"operation": "check", "padding": "x" * 1_000_000})
+
     def test_meeting_tools_do_not_override_whistle_runtime(self):
         from neyra.bundled import configure_bundled_runtime
         with tempfile.TemporaryDirectory() as folder:

@@ -98,7 +98,7 @@ class AudioMonitor(QObject):
         self.refreshing = False
         if error:
             self.pending = False
-            self.failed.emit(f"Could not refresh audio devices: {error}. Use Refresh in Voice settings to retry.")
+            self.failed.emit(f"Could not refresh audio devices: {error}. Use Refresh in Settings → Voice to retry.")
         elif done and generation == self._generation:
             self.pending = False
             self.refreshed.emit()

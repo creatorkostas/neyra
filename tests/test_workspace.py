@@ -70,3 +70,59 @@ class WorkspaceTests(unittest.TestCase):
         self.window.home.ask_notes.emit()
         self.assertEqual(self.window.pages.currentIndex(), 8)
         self.assertEqual(self.window.assistant_panel.tabs.currentIndex(), 2)
+
+    def test_settings_search_filters_rows_and_opens_the_matching_group(self):
+        from PySide6.QtWidgets import QPushButton
+        page = self.window.pages.widget(12)
+        rows = {b.accessibleName(): b for b in page.findChildren(QPushButton) if b.objectName() == "settingRow"}
+        self.window.settings_search.setText("microph")
+        self.assertEqual([name for name, b in rows.items() if not b.isHidden()], ["Microphone"])
+        self.window.settings_search.returnPressed.emit()
+        self.assertEqual(self.window.pages.currentIndex(), 6)
+        self.assertEqual(self.window.heading.text(), "Voice")
+        self.assertFalse(self.window.microphone_card.isHidden())
+        self.window.open_voice(self.window.theme_button)
+        self.assertEqual(self.window.heading.text(), "General")
+        self.assertTrue(self.window.microphone_card.isHidden())
+
+    def test_setup_borrows_settings_cards_and_returns_them(self):
+        from neyra.setup_ui import is_first_run
+        closed = Mock()
+        self.window.setup_closed.connect(closed)
+        layout = self.window.voice_view.widget().layout()
+        before = [layout.indexOf(self.window.microphone_card), layout.indexOf(self.window.speech_model_card)]
+        self.window.show_setup()
+        self.assertFalse(is_first_run())
+        self.assertTrue(self.window.setup_dialog.isAncestorOf(self.window.mic_choice))
+        self.window.transcript_ready.emit("hello there")
+        self.assertIn("hello there", self.window.setup_dialog.heard.text())
+        self.window.setup_dialog.reject()
+        closed.assert_called_once()
+        self.assertEqual([layout.indexOf(self.window.microphone_card), layout.indexOf(self.window.speech_model_card)], before)
+
+    def test_first_run_is_only_a_profile_with_nothing_saved(self):
+        from neyra.setup_ui import is_first_run
+        self.window.settings.clear()
+        self.window.settings.sync()
+        self.assertTrue(is_first_run())
+        self.window.settings.setValue("history", "[]")
+        self.window.settings.sync()
+        self.assertFalse(is_first_run())
+
+    def test_empty_states_and_recent_meetings_are_actionable(self):
+        from PySide6.QtWidgets import QPushButton
+        self.window.show_page(7)
+        self.window.reminders.empty_add.click()
+        self.assertFalse(self.window.reminders.form.isHidden())
+        names = lambda: [b.accessibleName() for b in self.window.meeting_view.widget(0).findChildren(QPushButton)
+                         if not b.isHidden()]
+        self.assertIn("No meetings yet. Record your first one", names())
+        self.window.add_meeting("We agreed to ship", {"title": "Launch sync"})
+        self.assertIn("Launch sync", names())
+        self.assertIn("All meetings", names())
+
+    def test_assistant_shows_connection_state(self):
+        self.assertEqual(self.window.connection_status.text(), "ChatGPT not connected")
+        self.window.assistant_panel.connection_changed.emit(True)
+        self.assertEqual(self.window.connection_status.text(), "ChatGPT connected")
+        self.assertEqual(self.window.connect_button.text(), "Manage account")

@@ -440,7 +440,7 @@ class VozEngine:
         labels = np.full(lanes, c['blank_idx'], dtype=int)
         emissions = np.zeros(lanes, dtype=int)
         results = [[] for _ in encoded]
-        while any(positions[i] < valid for i, (_, valid) in enumerate(encoded)):
+        while active := [lane for lane, (_, valid) in enumerate(encoded) if positions[lane] < valid]:
             self.check()
             step.fill(0)
             for lane, (projection, valid) in enumerate(encoded):
@@ -448,19 +448,21 @@ class VozEngine:
                 span = min(width, valid - positions[lane])
                 if span > 0:
                     step[lane, :, 0, :span] = projection[:, positions[lane]:positions[lane] + span]
-            logits, new_h, new_c = self.run('decoder', [embed, h, state, step])
+            # Decoder time grows with the batch, so finished lanes leave it.
+            rows = active if self.dynamic_lanes else list(range(lanes))
+            logits, new_h, new_c = self.run('decoder', [values[rows] for values in (embed, h, state, step)])
             tokens = np.argmax(logits[:, :c['vocab_size'] + 1, 0, :], axis=1)
             durations = np.argmax(logits[:, c['vocab_size'] + 1:, 0, :], axis=1)
-            for lane, (_, valid) in enumerate(encoded):
-                span = min(width, valid - positions[lane])
+            for row, lane in enumerate(rows[:len(encoded)]):
+                span = min(width, encoded[lane][1] - positions[lane])
                 offset = 0
                 while offset < span:
-                    token = int(tokens[lane, offset])
-                    duration = c['durations'][int(durations[lane, offset])]
+                    token = int(tokens[row, offset])
+                    duration = c['durations'][int(durations[row, offset])]
                     if token != c['blank_idx']:
                         at = int(positions[lane]) + offset
                         results[lane].append((token, at, at + duration))
-                        h[lane], state[lane] = new_h[lane], new_c[lane]
+                        h[lane], state[lane] = new_h[row], new_c[row]
                         labels[lane] = token
                         emissions[lane] += 1
                         if duration == 0 and emissions[lane] >= 10:

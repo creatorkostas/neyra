@@ -54,9 +54,11 @@ def date_input():
 
 class AssistantPanel(QWidget):
     speak_requested = Signal()
+    connection_changed = Signal(bool)
 
     def __init__(self):
         super().__init__()
+        self.connected = False
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)

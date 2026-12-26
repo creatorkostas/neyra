@@ -1,5 +1,7 @@
 import json
+import socket
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 from neyra.providers import AssistantProvider, endpoint
@@ -47,6 +49,16 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Cancelled'):
             p.respond('', '', cancel, Mock())
         p._json.assert_not_called()
+
+    def test_cancel_interrupts_a_server_that_never_answers(self):
+        with socket.create_server(('127.0.0.1', 0)) as server:
+            p = AssistantProvider('local', f'http://127.0.0.1:{server.getsockname()[1]}/v1', 'test')
+            cancel = threading.Event()
+            threading.Timer(.3, cancel.set).start()
+            started = time.monotonic()
+            with self.assertRaisesRegex(RuntimeError, 'Cancelled'):
+                p.respond('', 'hello', cancel, Mock())
+            self.assertLess(time.monotonic() - started, 10)
 
     def test_config_identity_and_url_validation(self):
         self.assertNotEqual(AssistantProvider('local', model='a').active_id, AssistantProvider('local', model='b').active_id)

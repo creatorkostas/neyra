@@ -93,6 +93,24 @@ class DecoderBatchTests(unittest.TestCase):
         self.assertEqual(engine.decode(encoded), [[], []])
         self.assertEqual(seen, [2])
 
+    def test_finished_lanes_leave_the_batch_without_mixing_results(self):
+        engine = fake_engine(dynamic=True)
+        seen = []
+
+        def run(name, values):
+            step = values[3]
+            seen.append(step.shape[0])
+            logits = np.zeros((step.shape[0], C['vocab_size'] + 1 + len(C['durations']), 1, C['decode_width']), np.float32)
+            for row in range(step.shape[0]):
+                logits[row, int(step[row, 0, 0, 0]), 0, 0] = 10.0  # each lane's audio names its token
+            logits[:, C['vocab_size'] + 1 + 1, 0, :] = 10.0  # every token lasts one frame
+            return [logits, values[1], values[2]]
+
+        engine.run = run
+        encoded = [(np.full((C['joint_hidden'], frames), token, np.float32), frames) for token, frames in ((1, 1), (2, 3), (3, 2))]
+        self.assertEqual([[token for token, _, _ in lane] for lane in engine.decode(encoded)], [[1], [2, 2, 2], [3, 3]])
+        self.assertEqual(seen, [3, 2, 1])
+
     def test_fixed_model_keeps_its_declared_batch(self):
         engine = fake_engine(dynamic=False, lanes=16)
         seen = []

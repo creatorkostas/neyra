@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import ctypes
 import errno
 import hashlib
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -27,6 +28,7 @@ import uuid
 import jwt
 
 from .analytics import AnalyticsStore
+from .providers import AbortableHTTP, AbortableHTTPS, abort_on_cancel
 
 
 ISSUER = "https://auth.openai.com"
@@ -138,8 +140,9 @@ class ChatGPTClient:
         self._path = self.storage_dir / "chatgpt.credentials"
         self._mutex = threading.RLock()
         self._sessions_mutex = threading.Lock()
-        self._opener = build_opener(_NoRedirect())
+        self._opener = build_opener(_NoRedirect(), AbortableHTTP(), AbortableHTTPS())
         self._discovery_cache = None
+        self._summary_cache = None
         self._sessions = set()
         self.analytics = AnalyticsStore(self.storage_dir / "usage.json")
         self.on_usage = None
@@ -233,16 +236,34 @@ class ChatGPTClient:
             if os.path.exists(name):
                 os.unlink(name)
 
+    def _stamp(self):
+        try:
+            info = self._path.stat()
+        except OSError:
+            return None
+        return info.st_mtime_ns, info.st_size, info.st_ino
+
+    def _summary(self):
+        """Selected account and labels, never tokens, reused until the store file changes.
+
+        The GUI thread asks for these, and a token refresh holds the store lock
+        during its network request.
+        """
+        cached = self._summary_cache
+        if cached is None or cached[0] is None or cached[0] != self._stamp():
+            with self._locked():
+                stamp, data = self._stamp(), self._load()
+            cached = self._summary_cache = (stamp, data.get("active_id"), [
+                {"id": key, "label": value["label"], "connected": bool(value.get("access_token"))}
+                for key, value in data["accounts"].items()])
+        return cached
+
     @property
     def active_id(self):
-        with self._locked():
-            return self._load().get("active_id")
+        return self._summary()[1]
 
     def accounts(self):
-        with self._locked():
-            return [{"id": key, "label": value["label"],
-                     "connected": bool(value.get("access_token"))}
-                    for key, value in self._load()["accounts"].items()]
+        return [dict(account) for account in self._summary()[2]]
 
     def select_account(self, account_id):
         with self._locked():
@@ -270,25 +291,13 @@ class ChatGPTClient:
     def _open(self, request, cancel=None):
         _check(cancel)
         response = None
-        stopped = threading.Event()
-        # Closing the response interrupts a live stream when possible. Socket
-        # timeout also bounds connection establishment and stalled reads.
-        def watch():
-            while not stopped.wait(0.1):
-                if cancel is not None and cancel.is_set():
-                    if response is not None:
-                        try:
-                            response.close()
-                        except OSError:
-                            pass
-                    return
-        watcher = threading.Thread(target=watch, daemon=True)
-        watcher.start()
         try:
-            response = self._opener.open(request, timeout=20)
-            _check(cancel)
-            yield response
-            _check(cancel)
+            # Socket timeout bounds connection establishment and stalled reads.
+            with abort_on_cancel(request, cancel):
+                response = self._opener.open(request, timeout=20)
+                _check(cancel)
+                yield response
+                _check(cancel)
         except HTTPError as exc:
             try:
                 body = json.loads(exc.read(65536))
@@ -299,11 +308,10 @@ class ChatGPTClient:
             finally:
                 exc.close()
             raise self._error(exc.code, code) from None
-        except (URLError, OSError, TimeoutError, ValueError) as exc:
+        except (URLError, OSError, HTTPException, ValueError):
             _check(cancel)
             raise ChatGPTError("ChatGPT connection failed or timed out. Check your network and try again.") from None
         finally:
-            stopped.set()
             if response is not None:
                 response.close()
 
@@ -494,9 +502,10 @@ class ChatGPTClient:
             if not record or not record.get("access_token"):
                 raise ChatGPTError("Continue with ChatGPT to connect an account first.")
             if record.get("expires_at", 0) <= time.time() + 60:
+                # Not cancellable: a rotated refresh token lost here would sign the user out.
                 tokens = self._json(TOKEN_ENDPOINT, {"grant_type": "refresh_token",
                                     "client_id": record["client_id"],
-                                    "refresh_token": record["refresh_token"], "resource": RESOURCE}, cancel)
+                                    "refresh_token": record["refresh_token"], "resource": RESOURCE})
                 updated = self._tokens(tokens, record)
                 # Keep the already verified ID token for returning-login hints;
                 # refresh responses do not carry the original login nonce.

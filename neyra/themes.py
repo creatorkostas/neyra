@@ -46,7 +46,9 @@ def stylesheet(theme=None):
 def apply_theme(window, theme):
     theme = 'dark' if theme == 'dark' else 'light'
     QApplication.instance().setProperty('neyra_theme', theme)
-    window.setStyleSheet(stylesheet(theme))
+    sheet = stylesheet(theme)
+    if window.styleSheet() != sheet:  # setting it again would restyle every widget
+        window.setStyleSheet(sheet)
     from .ui import icon
     from PySide6.QtWidgets import QPushButton, QLabel, QToolButton
     for widget in window.findChildren(QPushButton):

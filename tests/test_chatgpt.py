@@ -92,6 +92,32 @@ class ChatGPTTests(unittest.TestCase):
         self.assertEqual(second.accounts(), [{"id": "account", "label": "Person · account", "connected": True}])
         self.assertEqual(second.active_id, "account")
 
+    def test_account_summary_does_not_wait_for_a_token_refresh(self):
+        self.save_account()
+        self.assertEqual(self.client.active_id, "account")
+        with patch.object(self.client, "_locked", side_effect=AssertionError("store lock taken")):
+            self.assertEqual(self.client.active_id, "account")
+            self.client.accounts()[0]["connected"] = False
+            self.assertTrue(self.client.accounts()[0]["connected"])
+        # Another process changing the store is still noticed.
+        other = ChatGPTClient(Path(self.directory.name))
+        with other._locked():
+            data = other._load()
+            data["active_id"] = None
+            other._save(data)
+        self.assertIsNone(self.client.active_id)
+
+    def test_cancelling_during_refresh_still_saves_the_rotated_token(self):
+        self.save_account(expires_at=0)
+        def rotate(url, fields=None, cancel=None):
+            self.cancel.set()
+            if cancel is not None and cancel.is_set():
+                raise ChatGPTCancelled()
+            return self.tokens(refresh_token="rotated")
+        with patch.object(self.client, "_json", side_effect=rotate), self.assertRaises(ChatGPTCancelled):
+            self.client.respond("", "", self.cancel, lambda _: None)
+        self.assertEqual(self.client._load()["accounts"]["account"]["refresh_token"], "rotated")
+
     def test_reject_storage_in_repository(self):
         with self.assertRaises(ChatGPTError):
             ChatGPTClient(Path(__file__).resolve().parent.parent / "credentials")

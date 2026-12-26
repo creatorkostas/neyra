@@ -1,19 +1,81 @@
 """Text-only assistant transports; desktop actions are owned by Needle and Neyra."""
 import base64
+from contextlib import contextmanager
+from functools import lru_cache
 import hashlib
+from http.client import HTTPException
 import json
 import os
+import socket
+import ssl
 import subprocess
 import tempfile
 import threading
 import time
 from urllib.parse import urlsplit, quote
-from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.request import Request, build_opener, HTTPHandler, HTTPRedirectHandler, HTTPSHandler
 
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
+
+
+class _TrackSocket:
+    """Remember a request's live socket so cancellation can unblock its reader."""
+    def do_open(self, http_class, request, **options):
+        def connect(*args, **kwargs):
+            connection = http_class(*args, **kwargs)
+            open_socket = connection.connect
+            def tracked():
+                open_socket()
+                request.live_socket = connection.sock
+            connection.connect = tracked
+            return connection
+        return super().do_open(connect, request, **options)
+
+
+class AbortableHTTP(_TrackSocket, HTTPHandler):
+    pass
+
+
+class AbortableHTTPS(_TrackSocket, HTTPSHandler):
+    pass
+
+
+@contextmanager
+def abort_on_cancel(request, cancel):
+    """Break the request's connection once cancelled.
+
+    Closing the response from another thread waits for the blocked read instead.
+    """
+    if cancel is None:
+        yield
+        return
+    finished = threading.Event()
+    def watch():
+        while not finished.wait(.1):
+            live = getattr(request, 'live_socket', None)
+            if cancel.is_set() and live is not None:
+                try:
+                    if os.name == 'nt':  # Here shutdown does not wake a blocked reader; closing does.
+                        socket.close(live.detach())
+                    else:
+                        socket.socket.shutdown(live, socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                return
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        yield
+    finally:
+        finished.set()
+
+
+@lru_cache(maxsize=1)
+def _tls_context():
+    # Loading the system trust store takes tens of milliseconds per request.
+    return ssl.create_default_context()
 
 
 def endpoint(value):
@@ -34,7 +96,7 @@ class AssistantProvider:
     def accounts(self):
         return [{'id': self.active_id, 'label': self.kind, 'connected': self.kind != 'none'}]
 
-    def _json(self, path, body=None, method=None):
+    def _json(self, path, body=None, method=None, cancel=None):
         headers = {'Content-Type': 'application/json'}
         if self.kind == 'opencode_api':
             password = os.environ.get('OPENCODE_SERVER_PASSWORD')
@@ -44,8 +106,16 @@ class AssistantProvider:
         elif os.environ.get('NEYRA_ASSISTANT_API_KEY'):
             headers['Authorization'] = 'Bearer ' + os.environ['NEYRA_ASSISTANT_API_KEY']
         request = Request(endpoint(self.url) + path, data=None if body is None else json.dumps(body).encode(), headers=headers, method=method)
-        with build_opener(NoRedirect()).open(request, timeout=90) as response:
-            data = response.read(8_000_001)
+        opener = build_opener(NoRedirect(), AbortableHTTP(), AbortableHTTPS(context=_tls_context()))
+        try:
+            with abort_on_cancel(request, cancel), opener.open(request, timeout=90) as response:
+                data = response.read(8_000_001)
+        except (OSError, HTTPException):
+            if cancel is not None and cancel.is_set():
+                raise RuntimeError('Cancelled.') from None
+            raise
+        if cancel is not None and cancel.is_set():
+            raise RuntimeError('Cancelled.')
         if len(data) > 8_000_000:
             raise ValueError('Provider response is too large.')
         return json.loads(data) if data else None
@@ -54,7 +124,7 @@ class AssistantProvider:
         if cancel.is_set():
             raise RuntimeError('Cancelled.')
         if self.kind == 'none':
-            raise ValueError('Choose an assistant provider in Voice settings for conversational answers. Local tools work without one.')
+            raise ValueError('Choose an assistant provider in Settings → AI for conversational answers. Local tools work without one.')
         if image_data_url is not None:
             raise ValueError('Screen questions currently require the ChatGPT provider.')
         if self.kind == 'opencode_cli':
@@ -63,10 +133,10 @@ class AssistantProvider:
             answer = self._opencode(instructions, input_text, cancel)
         else:
             if not self.model:
-                raise ValueError('Enter the local server model name in Voice settings.')
+                raise ValueError('Enter the local server model name in Settings → AI.')
             result = self._json('/chat/completions', {'model': self.model, 'messages': [
                 {'role': 'system', 'content': instructions}, {'role': 'user', 'content': input_text}],
-                'max_tokens': max_output_tokens, 'stream': False})
+                'max_tokens': max_output_tokens, 'stream': False}, cancel=cancel)
             answer = result['choices'][0]['message'].get('content')
         if cancel.is_set():
             raise RuntimeError('Cancelled.')

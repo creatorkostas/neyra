@@ -5,21 +5,21 @@ import json
 import io
 import threading
 from pathlib import Path
-from PySide6.QtCore import QObject, QStandardPaths, QTimer, Qt
+from PySide6.QtCore import QObject, QStandardPaths, QTimer, Qt, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPushButton, QPlainTextEdit
 from .companion import CompanionServer
 
 
 class CompanionController(QObject):
+    queued = Signal()
+
     def __init__(self, owner):
         super().__init__(owner)
         self.owner = owner
         self.server = None
         self.requests = queue.Queue(maxsize=8)
-        self.timer = QTimer(self)
-        self.timer.setInterval(50)
-        self.timer.timeout.connect(self.drain)
+        self.queued.connect(self.drain, Qt.ConnectionType.QueuedConnection)
         self.dialog = None
         self.jobs = None
 
@@ -30,6 +30,7 @@ class CompanionController(QObject):
             self.requests.put_nowait(item)
         except queue.Full:
             raise ValueError('Desktop is busy. Try again.') from None
+        self.queued.emit()
         if not event.wait(8):
             item['cancelled'] = True
             raise TimeoutError()
@@ -38,6 +39,8 @@ class CompanionController(QObject):
         return item['result']
 
     def drain(self):
+        if self.server is None:
+            return  # Starting or stopped: finish() drains once the server is ready.
         for _ in range(8):
             try:
                 item = self.requests.get_nowait()
@@ -221,13 +224,12 @@ class CompanionController(QObject):
                 threading.Thread(target=server.close, daemon=True).start()
                 return
             self.server = server
-            self.timer.start()
+            self.drain()
             display(server, token)
 
         def stop():
             if self.server:
                 server, self.server = self.server, None
-                self.timer.stop()
                 def worker():
                     server.revoke_all()
                     server.close()
@@ -249,7 +251,6 @@ class CompanionController(QObject):
     def close(self):
         if self.jobs:
             self.jobs.close()
-        self.timer.stop()
         while not self.requests.empty():
             try:
                 item = self.requests.get_nowait()

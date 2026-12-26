@@ -13,11 +13,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import urllib.request
 import zipfile
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QObject, Signal
 
 from .version import __version__
 
@@ -92,7 +93,7 @@ def latest_release() -> dict:
     }
 
 
-def _download_verified(release: dict, destination: Path) -> Path:
+def _download_verified(release: dict, destination: Path, cancelled: threading.Event) -> Path:
     request = urllib.request.Request(release["url"], headers={"User-Agent": USER_AGENT})
     digest = hashlib.sha256()
     with urllib.request.urlopen(request, timeout=60) as response, destination.open("wb") as output:
@@ -100,6 +101,8 @@ def _download_verified(release: dict, destination: Path) -> Path:
             chunk = response.read(1024 * 1024)
             if not chunk:
                 break
+            if cancelled.is_set():
+                raise RuntimeError("Neyra is shutting down.")
             digest.update(chunk)
             output.write(chunk)
         output.flush()
@@ -217,9 +220,37 @@ def _start_unix_helper(staged: Path, target: Path) -> None:
     subprocess.Popen(["/bin/sh", str(helper)], start_new_session=True, close_fds=True)
 
 
-class UpdateCheckThread(QThread):
-    completed = Signal(object)
+class _UpdateWorker(QObject):
+    """Runs on a daemon thread: Qt aborts the process when a QThread is still blocked on the network at exit."""
     failed = Signal(str)
+    finished = Signal()
+    exit_wait = 0
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.cancelled = threading.Event()
+        self._thread = threading.Thread(target=self._work, name="neyra-update", daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def isRunning(self):
+        return self._thread.is_alive()
+
+    def close(self):
+        self.cancelled.set()
+        self._thread.join(self.exit_wait)
+
+    def _work(self):
+        try:
+            self.run()
+            self.finished.emit()
+        except RuntimeError:
+            pass  # The Qt application may have already destroyed this worker.
+
+
+class UpdateCheckThread(_UpdateWorker):
+    completed = Signal(object)
 
     def run(self):
         try:
@@ -228,9 +259,9 @@ class UpdateCheckThread(QThread):
             self.failed.emit(str(exc))
 
 
-class UpdateDownloadThread(QThread):
+class UpdateDownloadThread(_UpdateWorker):
     completed = Signal(str)
-    failed = Signal(str)
+    exit_wait = 2  # long enough to stop between chunks and remove the partial download
 
     def __init__(self, release, parent=None):
         super().__init__(parent)
@@ -242,7 +273,7 @@ class UpdateDownloadThread(QThread):
             target = _application_target()
             stage = _stage_directory(target)
             archive = stage / self.release["name"]
-            _download_verified(self.release, archive)
+            _download_verified(self.release, archive, self.cancelled)
             staged = _extract_update(archive, stage, self.release["name"])
             if staged == archive:
                 staged = stage / ("Neyra.exe" if sys.platform == "win32" else "Neyra")

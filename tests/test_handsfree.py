@@ -103,7 +103,7 @@ class ListenerTests(unittest.TestCase):
         patches = (
             patch("neyra.handsfree.Microphone", side_effect=create),
             patch("neyra.handsfree.configure_bundled_runtime", self.configure),
-            patch("neyra.handsfree.webrtcvad.Vad", side_effect=lambda mode: Mock(is_speech=speech)),
+            patch("webrtcvad.Vad", side_effect=lambda mode: Mock(is_speech=speech)),
             patch.dict(sys.modules, {"needle": needle}),
         )
         for patcher in patches:

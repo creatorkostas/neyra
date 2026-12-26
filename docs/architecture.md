@@ -12,11 +12,12 @@ results through queues and Qt signals.
 
 `home_ui.py` presents the Home overview and emits navigation and action signals.
 The existing controllers handle recording and reminders. The top navigation
-groups dictation history and meetings under Notes, and speech preferences under
-Voice settings. Home refreshes when notes or reminder delivery state changes.
+groups dictation history and meetings under Notes, and preferences (General, Voice, AI, Data) under
+Settings. Home refreshes when notes or reminder delivery state changes.
 
-Dictation flows from `audio.py` into `stt.py`, through local text formatting in
-`text_tools.py`, and then into history and clipboard output. `desktop.py`
+Dictation flows from `audio.py` into `stt.py`, through spoken editing commands and
+local text formatting in `text_tools.py` (the style may be chosen by the app that was
+focused when recording started), and then into history and clipboard output. `desktop.py`
 handles pasting into the focused application. Reminder and assistant recording
 modes route the transcript to their own handlers instead of pasting it.
 
@@ -31,7 +32,7 @@ excludes raw note bodies, selected text, screenshots, and executable paths. Inte
 | Area | Files | Responsibility |
 | --- | --- | --- |
 | LAN companion | `companion.py`, `companion_ui.py`, `companion_jobs.py` | Opt-in pinned TLS/DNS-SD transport, per-phone credentials, and Qt-thread request dispatch |
-| App lifecycle | `main.py`, `ui.py` | Recording modes, dashboard, overlay, tray, and shutdown |
+| App lifecycle | `main.py`, `ui.py`, `setup_ui.py` | Recording modes, dashboard, overlay, tray, and shutdown |
 | Speech | `speech.py`, `reply_stream.py`, `audio.py`, `stt.py`, `bundled.py`, `voz.py`, `voz_gpu.py`, `vulkan_compute.py`, `voz_shaders/` | Microphone capture, speech workers, bundled models, the Python/ONNX Voz engine, and its Vulkan encoder |
 | Desktop integration | `hotkeys.py`, `shortcuts.py`, `desktop.py`, `speaker_mute.py`, `startup.py` | Validated shortcut preferences and global key events, clipboard/paste, and supported login startup entries |
 | Reminders | `reminders.py`, `reminders_ui.py` | Time parsing, persistence, scheduling, and notifications |
@@ -96,7 +97,7 @@ Read [CONTRIBUTING.md](../CONTRIBUTING.md) for setup and verification commands.
 Update this guide when module ownership or runtime flow changes.
 
 Provider, local tool routing, theme, and Voz migration details are documented in
-[providers and Python Voz](providers-and-python-voz.md). Voice settings stores the
+[providers and Python Voz](providers-and-python-voz.md). Settings stores the
 provider configuration; `themes.py` owns the dark palette. External provider replies
 never dispatch tools. Node is not a runtime or build dependency; it is a
 development-only tool for the website JavaScript check.

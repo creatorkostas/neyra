@@ -25,7 +25,7 @@ The real Home screenshot uses synthetic content and carries a development label.
 Later sections cover assistant workflows, limitations, downloads, and setup.
 
 The app uses top navigation for Home, Notes, Reminders, and Assistant. Home
-shows capture, recent notes, and upcoming reminders. Voice settings groups
+shows capture, recent notes, and upcoming reminders. Settings groups
 dictionary, snippets, formatting, microphone, models, and usage.
 
 The ring responds to real microphone levels in the app. It has no idle loop.

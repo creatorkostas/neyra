@@ -12,22 +12,25 @@ import tempfile
 from .assistant_tools import AgendaStore
 from .meeting import validated_words
 from .reminders import ReminderStore
-from .shortcuts import DEFAULT_SHORTCUTS, validate_bindings
+from .shortcuts import DEFAULT_SHORTCUTS, upgrade_bindings, validate_bindings
+from .text_tools import CHATGPT_STYLE, STYLES
 
 
 _COLLECTION_DEFAULTS = {
     "history": [], "meetings": [], "reminders": [], "dictionary": [],
     "vocabulary_corrections": {}, "snippets": {}, "assistant_agenda": [],
-    "shortcuts": DEFAULT_SHORTCUTS,
+    "shortcuts": DEFAULT_SHORTCUTS, "app_styles": {},
 }
 _VALUE_DEFAULTS = {
     "style": "Clean up speech", "transcription_engine": "whistle",
     "save_history": True, "close_to_tray": True, "meeting_speakers": False,
     "meeting_cleanup": False, "meeting_organize": True, "meeting_language": "en",
+    "cleanup_prompt": "", "dictation_mode": "hold", "voice_commands": True,
 }
 _CHOICES = {
-    "style": {"Natural", "Clean up speech", "Formal"},
+    "style": set(STYLES),
     "transcription_engine": {"whistle", "voz"},
+    "dictation_mode": {"hold", "toggle"},
     "meeting_language": {"en", "es", "fr", "it", "pt", "de", "ja", "ko", "zh"},
 }
 _MAX_BYTES = 64 * 1024 * 1024
@@ -82,6 +85,11 @@ def _records(records, kind, limit):
         if "duration" in record and (isinstance(record["duration"], bool)
                 or not isinstance(record["duration"], (int, float)) or record["duration"] < 0):
             raise ValueError("Note durations must be nonnegative numbers.")
+        if "pinned" in record and not isinstance(record["pinned"], bool):
+            raise ValueError("Note pins must be true or false.")
+        if "tags" in record and (not isinstance(record["tags"], list)
+                or any(not isinstance(tag, str) or not tag.strip() for tag in record["tags"])):
+            raise ValueError("Note tags must be nonempty text.")
         if kind != "meetings":
             continue
         if "topics" in record and (not isinstance(record["topics"], list) or any(
@@ -121,6 +129,9 @@ def validate_backup(payload):
             or payload["version"] != 1):
         raise ValueError("Choose a Neyra version 1 backup.")
     data = payload["data"]
+    if isinstance(data, dict):
+        # Older backups predate these.
+        data = {"cleanup_prompt": "", "dictation_mode": "hold", "voice_commands": True, "app_styles": {}, **data}
     if not isinstance(data, dict) or set(data) != set(_COLLECTION_DEFAULTS) | set(_VALUE_DEFAULTS):
         raise ValueError("The backup must contain exactly the supported portable settings.")
     _records(data["history"], "history", 500)
@@ -144,7 +155,11 @@ def validate_backup(payload):
         if key == "vocabulary_corrections" and any(not key.strip() or not value.strip()
                                                         for key, value in mapping.items()):
             raise ValueError("Vocabulary corrections need nonempty text.")
-    shortcuts = validate_bindings(data["shortcuts"])
+    app_styles = data["app_styles"]
+    if not isinstance(app_styles, dict) or len(app_styles) > _MAX_ITEMS or any(
+            not name.strip() or style not in STYLES for name, style in app_styles.items()):
+        raise ValueError("app_styles must map app names to transcription styles.")
+    shortcuts = validate_bindings(upgrade_bindings(data["shortcuts"]))
     for key, default in _VALUE_DEFAULTS.items():
         value = data[key]
         if type(value) is not type(default) or (key in _CHOICES and value not in _CHOICES[key]):
@@ -221,9 +236,14 @@ def export_notes(history, meetings, markdown=True):
     sections = ["# Neyra notes" if markdown else "Neyra notes"]
     for record, fallback in entries:
         title = " ".join((record.get("title") or fallback).splitlines())
+        tags = " ".join(", ".join(record.get("tags", [])).splitlines())
         if markdown:
-            title = re.sub(r"([\\`*_{}\[\]<>#+.!|()-])", r"\\\1", title)
+            title, tags = (re.sub(r"([\\`*_{}\[\]<>#+.!|()-])", r"\\\1", value) for value in (title, tags))
         date = datetime.fromisoformat(record["time"]).isoformat(sep=" ", timespec="seconds")
+        if record.get("pinned"):
+            date += "\nPinned"
+        if tags:
+            date += f"\nTags: {tags}"
         sections.append(f"{'## ' if markdown else ''}{title}\n{date}\n\n{record['text']}")
     return "\n\n".join(sections) + "\n"
 

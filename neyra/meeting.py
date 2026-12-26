@@ -34,6 +34,7 @@ class MeetingModels:
 
     def request(self, request, progress=lambda message: None, timeout=900):
         executable = bridge_path()
+        payload = json.dumps(request, allow_nan=False) + "\n"
         events = queue.Queue()
         diagnostics = deque(maxlen=20)
         with self._lock:
@@ -71,8 +72,11 @@ class MeetingModels:
         threading.Thread(target=read_errors, name="meeting-model-errors", daemon=True).start()
         deadline = time.monotonic() + timeout
         try:
-            process.stdin.write(json.dumps(request, allow_nan=False) + "\n")
-            process.stdin.close()
+            try:
+                with process.stdin:
+                    process.stdin.write(payload)
+            except OSError:
+                pass  # The child is gone; its last event or "exited" below says why.
             while True:
                 if self._closed:
                     raise RuntimeError("Neyra is shutting down.")
@@ -83,6 +87,8 @@ class MeetingModels:
                 except queue.Empty:
                     continue
                 kind = event.get("event")
+                if kind == "exited" and self._closed:
+                    raise RuntimeError("Neyra is shutting down.")
                 if kind == "progress":
                     progress(str(event.get("message", "Processing meeting models...")))
                 elif kind == "model_loaded":
@@ -104,6 +110,7 @@ class MeetingModels:
 
     @staticmethod
     def _stop(process):
+        # Only request() may touch stdin: close() runs this on another thread.
         if process.poll() is None:
             process.terminate()
             try:
@@ -111,8 +118,6 @@ class MeetingModels:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=2)
-        if process.stdin and not process.stdin.closed:
-            process.stdin.close()
 
     def close(self):
         with self._lock:

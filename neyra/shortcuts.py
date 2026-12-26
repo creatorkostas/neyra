@@ -7,11 +7,12 @@ DEFAULT_SHORTCUTS = {
     "reminder": "Ctrl+Alt+Space",
     "assistant": "Ctrl+Alt+A",
     "selection": "Ctrl+Alt+E",
+    "paste_last": "Ctrl+Alt+V",
 }
 SHORTCUT_LABELS = {
-    "dictation": "Hold to dictate", "toggle": "Toggle dictation",
+    "dictation": "Dictation key", "toggle": "Toggle dictation",
     "reminder": "Hold for a reminder", "assistant": "Hold for a command",
-    "selection": "Capture selected text",
+    "selection": "Capture selected text", "paste_last": "Paste last transcript",
 }
 MODIFIERS = ("ctrl", "alt", "shift", "win")
 ALIASES = {"control": "ctrl", "meta": "win", "cmd": "win", "super": "win",
@@ -32,14 +33,15 @@ def parse_shortcut(value):
     if any(part not in allowed for part in parts) or len(set(parts)) != len(parts):
         raise ValueError("Use Ctrl, Alt, Shift, Win, letters, digits, Space, or F1–F12 without repeating a key.")
     keys = frozenset(parts)
-    if len(keys) < 2 or not keys.intersection(MODIFIERS) or len(keys.difference(MODIFIERS)) > 1:
-        raise ValueError("Use at least one modifier and at most one letter, digit, function key, or Space.")
+    lone_function_key = len(keys) == 1 and parts[0][0] == "f" and len(parts[0]) > 1
+    if not lone_function_key and (len(keys) < 2 or not keys.intersection(MODIFIERS) or len(keys.difference(MODIFIERS)) > 1):
+        raise ValueError("Use F1–F12 alone, or at least one modifier with at most one letter, digit, function key, or Space.")
     return keys
 
 
 def validate_bindings(bindings):
     if not isinstance(bindings, dict) or set(bindings) != set(DEFAULT_SHORTCUTS):
-        raise ValueError("Provide all five Neyra shortcuts.")
+        raise ValueError("Provide every Neyra shortcut.")
     parsed = {action: parse_shortcut(value) for action, value in bindings.items()}
     pairs = list(parsed.items())
     for index, (action, keys) in enumerate(pairs):
@@ -55,9 +57,23 @@ def shortcut_warnings(bindings):
             for action, value in bindings.items() if parse_shortcut(value) in RESERVED]
 
 
+def upgrade_bindings(bindings):
+    """Add paste_last to shortcuts saved before it existed, without clashing with custom keys."""
+    if not isinstance(bindings, dict) or set(bindings) != set(DEFAULT_SHORTCUTS) - {"paste_last"}:
+        return bindings
+    for value in ("Ctrl+Alt+V", "Alt+Shift+V", "Win+Alt+V", "Ctrl+Win+Alt+V", "F9", "F8", "Alt+Shift+F9", "Win+Shift+F9"):
+        candidate = {**bindings, "paste_last": value}
+        try:
+            validate_bindings(candidate)
+            return candidate
+        except ValueError:
+            pass
+    return bindings
+
+
 def load_bindings(settings):
     try:
-        return validate_bindings(json.loads(settings.value("shortcuts", json.dumps(DEFAULT_SHORTCUTS))))
+        return validate_bindings(upgrade_bindings(json.loads(settings.value("shortcuts", json.dumps(DEFAULT_SHORTCUTS)))))
     except (TypeError, ValueError):
         return dict(DEFAULT_SHORTCUTS)
 

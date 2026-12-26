@@ -11,6 +11,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from PySide6.QtCore import QSettings, QDateTime
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+import shiboken6
 from pynput import keyboard
 from neyra.main import Assistant
 from neyra.hotkeys import Hotkeys
@@ -707,6 +708,8 @@ class AssistantIntegrationTests(unittest.TestCase):
         self.features.selection_started -= 1
         self.features.selection_tick()
         self.assertEqual(APP.clipboard().text(), "Original clipboard")
+        # A Python-created QMimeData left on the clipboard crashes at interpreter exit.
+        self.assertFalse(shiboken6.createdByPython(APP.clipboard().mimeData()))
         self.assertEqual(self.panel.selection.toPlainText(), "Captured selection")
         self.client.respond.assert_not_called()
 

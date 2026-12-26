@@ -2,7 +2,7 @@
 
 Build/install the app from https://github.com/creatorkostas/neyra-android.
 Install desktop dependencies with `uv sync --locked --extra companion`.
-Open **Android companion** on Home, **Open Android companion** in Voice settings,
+Open **Android companion** on Home, **Android companion** in Settings → General,
 or the tray action. Enable the service and scan its QR from Computers on Android.
 QR invitations expire after five minutes and work once. Generate another if needed.
 Manual fingerprint/token pairing remains available below the code.

@@ -1,6 +1,8 @@
 """Device selection, recording controls, local data and per-user login entries."""
+import time
 import os
 from pathlib import Path
+import queue
 import subprocess
 import sys
 import tempfile
@@ -151,6 +153,104 @@ class DesktopFeatures(unittest.TestCase):
         window.corrections_table.selectRow(0)
         window.remove_correction()
         self.assertEqual(window.vocabulary_corrections(), {})
+
+    def test_chatgpt_cleanup_uses_custom_prompt_and_falls_back_locally(self):
+        assistant = self.assistant()
+        window = assistant.history
+        window.style_choice.setCurrentText("ChatGPT cleanup")
+        window.cleanup_prompt.setPlainText("Make it tidy.")
+        assistant._paste_on_complete = False
+        client = Mock()
+        client.respond.side_effect = ["Tidy text.", RuntimeError("Not connected.")]
+        with patch.object(assistant.assistant_features, "get_client", return_value=client):
+            for expected in ("Tidy text.", "So it works."):
+                assistant.complete("um so it works")
+                self.assertTrue(assistant.processing)
+                deadline = time.monotonic() + 5
+                while assistant.processing and time.monotonic() < deadline:
+                    APP.processEvents()
+                self.assertEqual(assistant.last_text, expected)
+        self.assertEqual(client.respond.call_args.args[:2], ("Make it tidy.", "um so it works"))
+        self.assertIn("Used local cleanup", window.status_label.text())
+
+    def test_app_style_overrides_global_style_and_paste_last_reuses_paste_flow(self):
+        assistant = self.assistant()
+        window = assistant.history
+        window.style_choice.setCurrentText("Clean up speech")
+        window.app_name.setText("Slack.exe")
+        window.app_style.setCurrentText("Natural")
+        window.app_add.click()
+        assistant._paste_on_complete = False
+        assistant._target_app = "slack.exe"
+        assistant.complete("um hello. New line. there")
+        self.assertEqual(assistant.last_text, "um hello.\nthere")
+        assistant._target_app = "other.exe"
+        window.voice_commands_toggle.setChecked(False)
+        assistant.complete("um hello. New line. there")
+        self.assertEqual(assistant.last_text, "Hello. New line. there.")
+        assistant.paste_timer.stop()
+        assistant.paste_last()
+        self.assertEqual(assistant._pending_paste, assistant.last_text)
+        assistant.paste_timer.stop()
+
+    def test_quitting_stops_an_update_download_and_removes_the_partial_file(self):
+        import threading
+        from neyra.update import UpdateDownloadThread
+        assistant = self.assistant()
+        with tempfile.TemporaryDirectory() as folder:
+            reading, release = threading.Event(), threading.Event()
+            response = MagicMock()
+            response.__enter__.return_value = response
+            def read(_size):
+                reading.set()
+                release.wait(5)
+                return b"x"
+            response.read.side_effect = read
+            with patch("neyra.update.urllib.request.urlopen", return_value=response), \
+                    patch("neyra.update._application_target", return_value=Path(folder) / "Neyra.exe"):
+                worker = assistant._update_worker = UpdateDownloadThread(
+                    {"url": "https://example.invalid", "name": "Neyra.exe", "digest": ""}, assistant)
+                worker.start()
+                self.assertTrue(reading.wait(5))
+                threading.Timer(0.1, release.set).start()
+                assistant.cleanup()
+            self.assertFalse(worker.isRunning())
+            self.assertEqual(os.listdir(folder), [])
+
+    def test_meeting_mix_keeps_the_longer_recording(self):
+        assistant = self.assistant()
+        for mic, system in ((3, 5), (5, 3), (4, 0)):
+            assistant.notetaker_active = True
+            assistant.notetaker_chunks = queue.Queue()
+            assistant.notetaker_chunks.put(np.ones(mic, dtype=np.float32))
+            with patch.object(assistant, "stop_meeting_capture", return_value=(np.ones(system, dtype=np.float32), [])), \
+                    patch.object(assistant, "process_meeting"):
+                assistant.stop_notetaker()
+            expected = [1.0] * min(mic, system) + [0.5] * abs(mic - system)
+            self.assertEqual(assistant._meeting_audio.tolist(), expected)
+
+    def test_dictation_key_holds_or_toggles_and_accepts_a_single_function_key(self):
+        from neyra.shortcuts import parse_shortcut
+        self.assertEqual(parse_shortcut("F9"), frozenset({"f9"}))
+        for bad in ("A", "Space", "Ctrl"):
+            self.assertRaises(ValueError, parse_shortcut, bad)
+        assistant = self.assistant()
+        panel = assistant.history.shortcut_panel
+        with patch.object(assistant, "start") as start, patch.object(assistant, "stop") as stop:
+            assistant.recording = False
+            assistant.dictation_key_pressed()
+            assistant.recording, assistant.active_mode = True, "dictation"
+            assistant.dictation_key_released()
+            self.assertEqual((start.call_count, stop.call_count), (1, 1))
+            panel.mode.setCurrentIndex(panel.mode.findData("toggle"))
+            self.assertIn("Press", assistant.history.dictation_key_hint.text())
+            assistant.dictation_key_released()
+            self.assertEqual(stop.call_count, 1)
+            assistant.dictation_key_pressed()
+            self.assertEqual(stop.call_count, 2)
+            assistant.recording = False
+            assistant.dictation_key_pressed()
+            self.assertEqual(start.call_count, 2)
 
     def test_model_progress_belongs_to_its_engine(self):
         window = self.dashboard()
