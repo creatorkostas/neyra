@@ -9,7 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QSettings
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton
 
 from neyra.data_transfer import create_backup, export_notes, validate_backup
@@ -82,11 +82,13 @@ class NoteTests(unittest.TestCase):
             feed.refresh([note, note, note])
             APP.processEvents()
             build.assert_called_once()
+            timeout = QSignalSpy(feed._typing.timeout)
             feed.refresh(query="a")
             feed.refresh(query="al")
-            APP.processEvents()
             build.assert_called_once()
-            QTest.qWait(feed.SEARCH_DELAY * 4)
+            self.assertTrue(feed._typing.isActive())
+            self.assertTrue(timeout.wait(3000), "Search debounce timer did not fire")
+            self.assertEqual(timeout.count(), 1)
             self.assertEqual(build.call_count, 2)
         self.assertEqual(len(feed.widget().findChildren(QFrame, "transcriptRow")), 3)
 
