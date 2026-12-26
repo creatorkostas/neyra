@@ -313,7 +313,7 @@ class MeetingTests(unittest.TestCase):
             command = run.call_args.args
             included = [arg for arg in command if str(arg).startswith(("--include-data-dir=", "--include-raw-dir="))]
             self.assertEqual({str(arg).rsplit("=", 1)[-1] for arg in included},
-                             {"assets/model", "assets/engine", "licenses"})
+                             {"assets/model", "assets/engine", "assets/voz_shaders", "licenses"})
             self.assertIn("--jobs=12", command)
             self.assertIn("--include-package=piper", command)
             self.assertIn("--include-package-data=piper", command)
