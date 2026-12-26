@@ -24,7 +24,16 @@ MAX_BATCH = 4
 LAYERS, FRAMES, WIDTH, JOINT = 24, 188, 1024, 640
 HOP, HOPS, MEL_FRAMES = 160, 1503, 1500
 CHUNK = 32 << 20
-SHADERS = Path(__file__).with_name('voz_shaders')
+
+
+def shader_directory(module_path):
+    source = module_path.with_name('voz_shaders')
+    if source.is_dir():
+        return source
+    return module_path.parent.parent / 'assets' / 'voz_shaders'
+
+
+SHADERS = shader_directory(Path(__file__))
 # Host buffer, in floats: audio and padded mel mask of every window, then every key bias, then every result.
 AUDIO = HOP * HOPS
 WINDOW = AUDIO + 1504

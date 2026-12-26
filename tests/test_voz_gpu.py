@@ -70,9 +70,18 @@ class WeightTests(unittest.TestCase):
             np.testing.assert_array_equal(voz_gpu.tensor(data, name), expected)
 
     def test_every_shader_is_compiled_and_packaged(self):
-        for source in voz_gpu.SHADERS.glob('*.comp'):
+        sources = list(voz_gpu.SHADERS.glob('*.comp'))
+        self.assertTrue(sources)
+        for source in sources:
             self.assertEqual(source.with_suffix('.spv').read_bytes()[:4], b'\x03\x02\x23\x07')
-        self.assertIn('"--include-package-data=neyra"', Path('scripts/build.py').read_text(encoding='utf-8'))
+
+    def test_shader_directory_in_bundle(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'neyra').touch()
+            shaders = root / 'assets' / 'voz_shaders'
+            shaders.mkdir(parents=True)
+            self.assertEqual(voz_gpu.shader_directory(root / 'neyra' / 'voz_gpu.py'), shaders)
 
     @unittest.skipUnless(MODEL, 'needs NEYRA_VOZ_MODEL_DIR')
     def test_matrix_offsets_match_the_graph(self):

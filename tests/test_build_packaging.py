@@ -56,6 +56,13 @@ class BuildPackagingTests(unittest.TestCase):
                                "onnxruntime.quantization", "onnxruntime.tools"):
                     self.assertIn(f"--noinclude-custom-mode={module}:bytecode", command)
 
+    def test_shader_data_avoids_executable_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for platform in ("linux", "darwin", "win32"):
+                command = self.build_command(Path(folder), platform)
+                self.assertIn("--include-data-dir=neyra/voz_shaders=assets/voz_shaders", command)
+                self.assertNotIn("--include-package-data=neyra", command)
+
     def test_native_onnx_libraries_are_not_also_included_as_package_data(self):
         with tempfile.TemporaryDirectory() as folder:
             for platform in ("linux", "darwin", "win32"):

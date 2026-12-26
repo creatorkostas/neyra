@@ -96,8 +96,9 @@ def main():
         "--include-data-dir=packaging/licenses=licenses",
         "--include-package=needle",
         "--include-package=neyra",
-        # SPIR-V shaders of the Voz Vulkan encoder.
-        "--include-package-data=neyra",
+        # A top-level "neyra" data directory collides with the Neyra executable
+        # on case-insensitive macOS volumes.
+        "--include-data-dir=neyra/voz_shaders=assets/voz_shaders",
         "--include-package-data=soundcard",
         "--output-dir=dist",
         "--assume-yes-for-downloads",
