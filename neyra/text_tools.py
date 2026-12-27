@@ -12,7 +12,16 @@ DEFAULT_CLEANUP_PROMPT = (
 
 
 STYLES = ("Natural", "Clean up speech", "Formal", CHATGPT_STYLE)
-_FILLERS = r"\b(?:um+|uh+|erm+|er)\b[, ]*"
+# The boundaries keep "uh-huh" whole; "mm" alone is left out because it means millimetres.
+_SURE = r"u+h+m*|u+mm+|erm+|ehm+|hm+"
+_AMBIGUOUS = r"um|er"  # real words in German, Dutch and Portuguese
+_FILLERS = rf"(?<![\w'-])(?:{_SURE}|{_AMBIGUOUS})(?![\w'-])[, ]*"
+# Common words of the languages that use "um" or "er"; "i" is only capitalised outside them.
+_FOREIGN = (r"\b(?:ich|und|ist|nicht|der|das|ein|het|een|ik|niet|van|eu|não|uma|que|para|você|"
+            r"che|sono|jest|nie)\b")
+_NUMBERS = (r"zero|oh|one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand|million")
+# Words people say twice on purpose.
+_KEEP_DOUBLED = rf"had|that|very|really|so|no|bye|ha|{_NUMBERS}"
 
 
 def load_app_styles(settings):
@@ -53,16 +62,64 @@ def apply_voice_commands(text):
     return result.rstrip(" ,;:") if scratched else result
 
 
+def _strip_fillers(text, english):
+    def drop(match):
+        before = match.string[:match.start()].rstrip(" \t")
+        starts = not before or before[-1] in ".!?\n"
+        word, tail = match["word"], match["tail"]
+        if len(word) > 1 and word.isupper() and not match.string.isupper():
+            return match[0]  # "the ER" is a room, not a hesitation
+        # Outside English, "um"/"er" are only fillers when punctuation sets them apart.
+        if not english and re.fullmatch(_AMBIGUOUS, word, re.IGNORECASE):
+            if not (tail.startswith((",", "…", "...")) and (starts or before[-1] in ",;:")):
+                return match[0]
+        if not starts:
+            return match["end"] or ""
+        return "\0"  # marks a sentence start to re-capitalise; its punctuation goes with it
+
+    # A run such as "um, um, um." is handled as one hesitation.
+    text = re.sub(rf"(?<![\w'-])(?P<word>{_SURE}|{_AMBIGUOUS})(?![\w'-])"
+                  rf"(?:(?:,|…|\.\.\.|[^\S\n])+(?:(?i:{_SURE}|{_AMBIGUOUS}))(?![\w'-]))*"
+                  r"(?P<tail>(?:,|…|\.\.\.|[^\S\n])*)(?P<end>[.!?]*)", drop, text, flags=re.IGNORECASE)
+    return re.sub(r"\0[\0 \t]*(\w?)", lambda match: match[1].upper(), text)
+
+
 def clean_text(text):
     # [^\S\n] is whitespace except newlines, so dictated line breaks survive cleanup.
-    text = re.sub(_FILLERS, "", text, flags=re.IGNORECASE)
-    text = re.sub(r"\b([\w']+)(?:[^\S\n]+\1\b)+", r"\1", text, flags=re.IGNORECASE)
-    text = re.sub(r"[^\S\n]+([,.;!?])", r"\1", text)
+    english = not re.search(_FOREIGN, text, re.IGNORECASE)
+    flags = re.IGNORECASE
+    if english:  # "going to, uh, call": the comma belongs to the hesitation
+        text = re.sub(rf"\b(to|at|the|a|an|of|my|and),(?=[^\S\n]*{_FILLERS})", r"\1", text, flags=flags)
+    text = _strip_fillers(text, english)
+    # "you know", "I mean" and "like" are only fillers when commas or a sentence start fence them in.
+    text = re.sub(r",[^\S\n]*(?:you know|i mean|like),", ",", text, flags=flags)
+    text = re.sub(r",[^\S\n]*(?:you know|i mean)(?=[.!?])", "", text, flags=flags)
+    text = re.sub(r"(\A|[.!?\n][^\S\n]*)(?:you know|i mean),[^\S\n]*(\w)",
+                  lambda match: match[1] + match[2].upper(), text, flags=flags)
+    # Stutters ("th- the"), then repeated words, stuttered function words and restarted phrases.
+    text = re.sub(r"(?<![\w'-])(\w{1,3})-[^\S\n]+(?=\1)", "", text, flags=flags)
+    text = re.sub(rf"(?<![\w'-])(?!(?:{_KEEP_DOUBLED}|\d+)\b)([\w']+)(?:[^\S\n]+\1(?![\w'-]))+",
+                  r"\1", text, flags=flags)
+    # What a speaker leaves between a false start and its retry.
+    gap = r"(?:[,—–-]|…|\.\.\.)"
+    text = re.sub(rf"(?<![\w'-])(i|the|an|and|we|to)(?:{gap}[^\S\n]*\1(?![\w'-]))+", r"\1", text, flags=flags)
+    starters = r"(?:i|we|you|he|she|they|it|the|a|this|so|in|on|to|of|can|could)"
+    phrase = rf"{starters}(?:[^\S\n]+[\w']+){{1,2}}"
+    text = re.sub(rf"\b({phrase})(?:[^\S\n]+\1(?![\w'-]))+", r"\1", text, flags=flags)
+    # A phrase that stops on "the" or "a" was never finished, so its repeat is a restart anywhere.
+    text = re.sub(rf"\b((?:{starters}[^\S\n]+){{1,2}}(?:the|a)),[^\S\n]*\1(?![\w'-])", r"\1", text, flags=flags)
+    # Across punctuation only at the start of a clause: "what I do, I do it daily" is no restart.
+    text = re.sub(rf"(\A|[,.!?\n][^\S\n]*)({phrase})(?:{gap}[^\S\n]*\2(?![\w'-]))+",
+                  r"\1\2", text, flags=flags)
+    if english:  # "i" is a word of its own in Italian and Polish
+        text = re.sub(r"(?<![\w'.-])i(?=$|[\s,;:!?]|'(?:m|ll|ve|d)\b|\.(?:\s|$))", "I", text)
+    text = re.sub(r"[^\S\n]+([,.;!?])(?!\w)", r"\1", text)
+    text = re.sub(r",(?=[,.;!?])", "", text)
     text = re.sub(r"[^\S\n]{2,}", " ", text).strip(" ,\t\r")
     text = re.sub(r"[^\S\n]*\n[^\S\n]*", "\n", text)
     if text:
         text = re.sub(r"(\A\n*|\n)(\w)", lambda match: match[1] + match[2].upper(), text)
-        if text[-1] not in ".!?\n":
+        if text[-1] not in ".!?…\n":
             text += "."
     return text
 

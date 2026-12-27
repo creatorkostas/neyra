@@ -31,6 +31,41 @@ class VoiceCommandTests(unittest.TestCase):
             self.assertEqual(apply_voice_commands(text), text)
 
 
+class CleanupTests(unittest.TestCase):
+    def test_disfluencies_are_removed(self):
+        for spoken, expected in (
+            ("Um, so we ship it. Uh, tomorrow.", "So we ship it. Tomorrow."),
+            ("Hmm. I think, um, i can go.", "I think, I can go."),
+            ("We are done, um. Next one, uhm.", "We are done. Next one."),
+            ("I, I think the, the plan is, you know, fine", "I think the plan is, fine."),
+            ("I mean, we should we should th- the test the the app", "We should the test the app."),
+            ("It was, like, huge.", "It was, huge."),
+            ("um", ""),
+            ("He went to the, to the store.", "He went to the store."),
+            ("Um, um, um. Anyway.", "Anyway."),
+            ("I was- I was going to, uh, call.", "I was going to call."),
+            ("We... we should. Can we can we go?", "We should. Can we go?"),
+            ("It's done, you know.", "It's done."),
+        ):
+            with self.subTest(spoken=spoken):
+                self.assertEqual(clean_text(spoken), expected)
+
+    def test_meaningful_words_survive(self):
+        for text in (
+            "Uh-huh, he had had that that very very long day.",
+            "Call five five five, or 1 1 2.",
+            "No, no, that is 5 mm.",
+            "If you know the answer, tell me.",
+            "Er ist um 5 Uhr da, sagte er.",
+            "Eu tenho um carro.",
+            "Open the .env file and re-read it.",
+            "That's what I do, I do it daily.",
+            "The ER is busy.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(clean_text(text), text)
+
+
 class PasteAndAppStyleTests(unittest.TestCase):
     def test_old_shortcuts_gain_paste_last_without_clashing(self):
         settings = Mock()
