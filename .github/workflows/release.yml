@@ -19,10 +19,29 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  checks:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/checks.yml
+
+  version:
+    name: Pick release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Pushes to main get the next free version; tags and PRs keep the committed one.
+      - id: pick
+        if: github.ref == 'refs/heads/main'
+        run: echo "version=$(python3 scripts/set_version.py next)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
     name: Build on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -45,6 +64,9 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
+      - name: Set release version
+        if: needs.version.outputs.version
+        run: uv run --no-project python scripts/set_version.py ${{ needs.version.outputs.version }}
       - name: Install Linux build tools
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y build-essential patchelf ccache
@@ -100,8 +122,8 @@ jobs:
 
   release:
     name: Publish GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: github.event_name == 'push'
+    needs: [checks, version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -115,9 +137,12 @@ jobs:
           path: release-assets
           pattern: Neyra-*
           merge-multiple: true
+      - name: Set release version
+        if: needs.version.outputs.version
+        run: python scripts/set_version.py ${{ needs.version.outputs.version }}
       - name: Prepare AUR submission files
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.version.outputs.version && format('v{0}', needs.version.outputs.version) || github.ref_name }}
         run: >-
           python scripts/prepare_aur.py
           --version "$RELEASE_TAG"
@@ -125,6 +150,8 @@ jobs:
           --output aur-output
       - uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ needs.version.outputs.version && format('v{0}', needs.version.outputs.version) || github.ref_name }}
+          target_commitish: ${{ github.sha }}
           files: |
             release-assets/*
             aur-output/neyra-bin-*-aur.tar.gz

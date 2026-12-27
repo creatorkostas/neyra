@@ -235,7 +235,7 @@ Pull requests also build all three packages so native packaging errors can be
 caught before merging. The checks workflow imports the installed Voz and ONNX
 runtime to check their bridge APIs without downloading model weights.
 
-Tagged releases also attach `neyra-bin-VERSION-aur.tar.gz`, a submission archive for the Arch User Repository. It contains the package recipe, matching `.SRCINFO`, desktop launcher, icon, and license. Its checksums come from the exact Linux release archive. See [AUR packaging and submission](packaging/aur/README.md) for Arch validation and SSH submission. Generating these files does not publish the package to the AUR.
+Every code push to `main` publishes a release once the checks and builds pass, using the next patch version (for a minor or major release, raise the version in `pyproject.toml`, `neyra/version.py` and `uv.lock`). Releases also attach `neyra-bin-VERSION-aur.tar.gz`, a submission archive for the Arch User Repository. It contains the package recipe, matching `.SRCINFO`, desktop launcher, icon, and license. Its checksums come from the exact Linux release archive. See [AUR packaging and submission](packaging/aur/README.md) for Arch validation and SSH submission. Generating these files does not publish the package to the AUR.
 
 ## Default controls
 

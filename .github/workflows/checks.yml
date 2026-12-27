@@ -5,18 +5,19 @@ on:
     paths-ignore:
       - "**/*.md"
       - ".github/workflows/pages.yml"
+  # Code pushes to main and tags run these through release.yml, which gates the release on them.
   push:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - ".github/workflows/pages.yml"
+    paths:
+      - "website/**"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
