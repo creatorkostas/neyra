@@ -1,0 +1,28 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// Per-band mean and deviation over all frames, in place. One band per workgroup.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint x, frames; };
+shared float part[64];
+
+float gather() {
+    float total = 0;
+    for (uint n = 0; n < 64; n++) total += part[n];
+    return total;
+}
+
+void main() {
+    uint id = gl_LocalInvocationID.x, m = x + gl_WorkGroupID.x;
+    float sum = 0, squares = 0;
+    for (uint t = id; t < frames; t += 64) sum += yf[m + t * MELS];
+    part[id] = sum;
+    barrier();
+    float mean = gather() / frames;
+    barrier();
+    for (uint t = id; t < frames; t += 64) { float v = yf[m + t * MELS] - mean; squares += v * v; }
+    part[id] = squares;
+    barrier();
+    float unit = 1 / (sqrt(gather() / max(frames - 1, 1u)) + 1e-5);
+    for (uint t = id; t < frames; t += 64) yf[m + t * MELS] = (yf[m + t * MELS] - mean) * unit;
+}

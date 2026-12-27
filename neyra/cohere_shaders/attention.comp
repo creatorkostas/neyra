@@ -1,0 +1,50 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// softmax(q k' / sqrt(96)) * v for one query row (x) and head (y) per workgroup.
+// Neighbouring lanes read neighbouring channels; one lane per key thrashes the cache.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint q, k, v, y, T; };
+const uint MAX_T = 440;
+const float SCALE = 0.10206207633018494;
+shared float partial[MAX_T * 4];
+shared float score[MAX_T];
+shared float part[64];
+shared vec4 halves[48];
+
+void main() {
+    uint id = gl_LocalInvocationID.x, row = gl_WorkGroupID.x, head = gl_WorkGroupID.y, at = head * 24;
+    // Four lanes split the 24 channel groups, sixteen sets of them split the keys.
+    uint lane = id % 4, d = at + lane * 6;
+    vec4 query[6];
+    [[unroll]] for (uint c = 0; c < 6; c++) query[c] = vec4(x4[q + row * 192 + d + c]);
+    for (uint j = id / 4; j < T; j += 16) {
+        float sum = 0;
+        [[unroll]] for (uint c = 0; c < 6; c++) sum += dot(query[c], vec4(x4[k + j * 192 + d + c]));
+        partial[j * 4 + lane] = sum;
+    }
+    barrier();
+    float best = -1e30;
+    for (uint j = id; j < T; j += 64) {
+        score[j] = (partial[j * 4] + partial[j * 4 + 1] + partial[j * 4 + 2] + partial[j * 4 + 3]) * SCALE;
+        best = max(best, score[j]);
+    }
+    part[id] = best;
+    barrier();
+    for (uint n = 0; n < 64; n++) best = max(best, part[n]);
+    barrier();
+    float sum = 0;
+    for (uint j = id; j < T; j += 64) { score[j] = exp(score[j] - best); sum += score[j]; }
+    part[id] = sum;
+    barrier();
+    sum = 0;
+    for (uint n = 0; n < 64; n++) sum += part[n];
+    // Two lanes per channel group, each summing every other key.
+    if (id < 48) {
+        vec4 result = vec4(0);
+        for (uint j = id / 24; j < T; j += 2) result += score[j] * vec4(x4[v + j * 192 + at + id % 24]);
+        halves[id] = result;
+    }
+    barrier();
+    if (id < 24) y4[y + row * 192 + at + id] = f16vec4((halves[id] + halves[id + 24]) / sum);
+}

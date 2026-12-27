@@ -1,0 +1,18 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// Input of the word boundary head for one mel frame per workgroup: a 5-wide convolution of the
+// mel bands, plus the projected encoder frame, plus the embedding of the frame's place inside it.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint mel, projected, y, w, bias, sub; int frames; };
+
+void main() {
+    uint c = gl_LocalInvocationID.x, t = gl_WorkGroupID.x;  // c counts vec4s of the 256 channels
+    vec4 sum = wf4[bias + c] + vec4(x4[projected + (t / 8) * 64 + c]) + wf4[sub + (t % 8) * 64 + c];
+    for (int tap = 0; tap < 5; tap++) {
+        int s = int(t) + tap - 2;
+        if (s < 0 || s >= frames) continue;
+        for (uint m = 0; m < 128; m++) sum += xf[mel + s * 128 + m] * wf4[w + (m * 5 + tap) * 64 + c];
+    }
+    yf4[y + t * 64 + c] = sum;
+}

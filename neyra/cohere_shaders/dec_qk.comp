@@ -1,0 +1,37 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// One 128-channel head of one row per workgroup.
+// MODE 0: RMSNorm, rotary embedding at the current step, store in the lane's key cache.
+// MODE 1: store the values in the lane's cache. MODE 2: RMSNorm into y, same row layout.
+// MODE 3: RMSNorm and rotary embedding into y, for the self attention queries.
+layout(constant_id = 0) const uint MODE = 0;
+layout(local_size_x = 32) in;
+layout(push_constant) uniform Push { uint x, y, scale, cosines, sines, state, lane_stride; };
+shared vec4 value[32];
+shared float part[32];
+
+void main() {
+    uint id = gl_LocalInvocationID.x, row = gl_WorkGroupID.x, head = gl_WorkGroupID.y, heads = gl_NumWorkGroups.y;
+    uint from = x + (row * heads + head) * 32 + id;
+    vec4 v = vec4(x4[from]);
+    if (MODE != 1) {
+        part[id] = dot(v, v);
+        barrier();
+        float squares = 0;
+        for (uint i = 0; i < 32; i++) squares += part[i];
+        v *= inversesqrt(squares / 128 + 2.44140625e-10) * wf4[scale + id];
+    }
+    if (MODE == 2) { y4[y + (row * heads + head) * 32 + id] = f16vec4(v); return; }
+    uint step = u[state];
+    if (MODE == 0 || MODE == 3) {
+        value[id] = v;
+        barrier();
+        uint pair = id % 16;
+        vec4 a = value[pair], b = value[pair + 16];
+        vec4 cosine = wf4[cosines + step * 16 + pair], sine = wf4[sines + step * 16 + pair];
+        v = id < 16 ? a * cosine - b * sine : b * cosine + a * sine;
+    }
+    if (MODE == 3) y4[y + (row * heads + head) * 32 + id] = f16vec4(v);
+    else y4[y + row * lane_stride + (step * heads + head) * 32 + id] = f16vec4(v);
+}

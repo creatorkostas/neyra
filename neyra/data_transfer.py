@@ -29,7 +29,7 @@ _VALUE_DEFAULTS = {
 }
 _CHOICES = {
     "style": set(STYLES),
-    "transcription_engine": {"whistle", "voz"},
+    "transcription_engine": {"whistle", "voz", "cohere"},
     "dictation_mode": {"hold", "toggle"},
     "meeting_language": {"en", "es", "fr", "it", "pt", "de", "ja", "ko", "zh"},
 }

@@ -1,0 +1,11 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// The embedding of each lane's token at the current step, into the fp32 residual.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint w, y, state, tokens; };
+
+void main() {
+    uint lane = gl_WorkGroupID.x, token = u[tokens + u[state] * LANES + lane];
+    for (uint i = gl_LocalInvocationID.x; i < 256; i += 64) yf4[y + lane * 256 + i] = vec4(w4[w + token * 256 + i]);
+}

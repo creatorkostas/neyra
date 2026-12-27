@@ -1,4 +1,4 @@
-"""Whistle live and optional Voz inference workers."""
+"""Whistle live and optional Voz or Cohere inference workers."""
 import queue
 import tempfile
 import threading
@@ -24,6 +24,8 @@ WINDOW_MIN_SAMPLES = round(WINDOW_MIN_SECONDS * SAMPLE_RATE)
 PAUSE_RATIO = 10 ** (-12 / 10)
 PAUSE_FRAMES = 3  # 60 ms
 SILENCE = 1e-5  # mean square below this is room noise, which the model may hallucinate on
+# Final-transcript models. They share the _voz_ load, idle and unload lifecycle, one in memory at a time.
+LABELS = {"voz": "Voz", "cohere": "Cohere"}
 
 
 def window_end(samples):
@@ -64,6 +66,7 @@ class Transcriber(QObject):
         self._worker_done = threading.Event()
         self._worker_done.set()
         self._voz_engine = None
+        self._model = self._loaded_model = "voz"  # selected and in-memory final-transcript model
         self._voz_start_lock = threading.Lock()
         self._voz_prepare_thread = None
         self._closed = False
@@ -138,32 +141,36 @@ class Transcriber(QObject):
             if self._closed or engine is None or not self._worker_done.is_set():
                 return
             reload = self._voz_wanted and not idle
-            if reload and self._voz_loaded_runtime == self._voz_runtime:
+            if reload and (self._loaded_model, self._voz_loaded_runtime) == (self._model, self._voz_runtime):
                 if self._voz_idle_seconds:
                     self._voz_idle_timer = threading.Timer(self._voz_idle_seconds, self._settle_voz, kwargs={"idle": True})
                     self._voz_idle_timer.daemon = True
                     self._voz_idle_timer.start()
                 return
             self._voz_idle_unloaded = self._voz_wanted and idle
+            label = LABELS[self._loaded_model]
             del engine
             self._discard_voz()
         if reload:
             try:
                 self._start_voz()
             except Exception as exc:
-                self.model_status.emit("voz", "error", f"Voz could not load: {exc}", -1)
+                self.model_status.emit(self._model, "error", f"{LABELS[self._model]} could not load: {exc}", -1)
             else:
                 self._settle_voz()
             return
-        self.model_status.emit("voz", "idle", "Voz is unloaded to free memory. It reloads when you need it.", -1)
+        self.model_status.emit(self._loaded_model, "idle", f"{label} is unloaded to free memory. It reloads when you need it.", -1)
 
-    def prepare_voz(self):
+    def prepare_voz(self, model=None):
         if self._closed:
             return
         self._voz_wanted = True
+        self._model = model or self._model
         if self._voz_ready and self._voz_engine is not None:
-            if self._voz_loaded_runtime == self._voz_runtime:  # otherwise a reload is on its way
-                self.model_status.emit("voz", "ready", self._voz_ready_text(), 100)
+            if (self._loaded_model, self._voz_loaded_runtime) == (self._model, self._voz_runtime):
+                self.model_status.emit(self._model, "ready", self._voz_ready_text(), 100)
+            else:
+                self._settle_voz_later()
             return
         if self._voz_prepare_thread and self._voz_prepare_thread.is_alive():
             return
@@ -173,7 +180,7 @@ class Transcriber(QObject):
                 self._start_voz()
                 self._settle_voz()
             except Exception as exc:
-                self.model_status.emit("voz", "error", f"Voz could not load: {exc}", -1)
+                self.model_status.emit(self._model, "error", f"{LABELS[self._model]} could not load: {exc}", -1)
 
         self._voz_prepare_thread = threading.Thread(target=load, name="voz-model-loader", daemon=True)
         self._voz_prepare_thread.start()
@@ -181,7 +188,7 @@ class Transcriber(QObject):
     def _voz_ready_text(self):
         from .voz import PROVIDER_LABELS
         runtime = PROVIDER_LABELS.get(getattr(self._voz_engine, "provider", None), "CPU")
-        return f"Voz is ready for your next recording ({runtime})."
+        return f"{LABELS[self._loaded_model]} is ready for your next recording ({runtime})."
 
     def _wait_for_whistle(self):
         self.prepare_whistle()
@@ -196,10 +203,10 @@ class Transcriber(QObject):
     def run(self, chunks, keywords=(), model="whistle", meeting_options=None):
         if self._closed:
             raise RuntimeError("Neyra is shutting down.")
-        if model not in ("whistle", "voz"):
+        if model != "whistle" and model not in LABELS:
             raise ValueError(f"Unknown transcription engine: {model}")
-        if meeting_options is not None and model != "voz":
-            raise ValueError("Meeting word timestamps require Voz and Align.")
+        if meeting_options is not None and model not in LABELS:
+            raise ValueError("Meeting word timestamps require Voz or Cohere, and Align.")
         if self.thread and self.thread.is_alive():
             # A completion signal can reach the UI just before Python marks its
             # worker thread as exited. Join that completed worker before reuse.
@@ -213,8 +220,8 @@ class Transcriber(QObject):
             result = None
             failure = None
             try:
-                if model == "voz":
-                    result = self._run_voz(chunks, meeting_options=meeting_options)
+                if model in LABELS:
+                    result = self._run_voz(chunks, meeting_options=meeting_options, model=model)
                 else:
                     self._wait_for_whistle()
                     with WHISTLE_LOCK:
@@ -227,13 +234,13 @@ class Transcriber(QObject):
                 self.model_status.emit(model, "error", failure, -1)
                 self.failed.emit(failure)
             else:
-                ready = self._voz_ready and self._voz_wanted if model == "voz" else self._whistle_ready.is_set() and self._whistle_load_error is None
+                ready = self._voz_ready and self._voz_wanted if model in LABELS else self._whistle_ready.is_set() and self._whistle_load_error is None
                 if ready:
-                    self.model_status.emit(model, "ready", self._voz_ready_text() if model == "voz" else "Whistle is ready for another recording.", 100)
+                    self.model_status.emit(model, "ready", self._voz_ready_text() if model in LABELS else "Whistle is ready for another recording.", 100)
                 self.finished.emit(result or "")
             self._settle_voz_later()
 
-        worker_name = "voz-inference" if model == "voz" else "whistle-inference"
+        worker_name = f"{model}-inference"
         self._worker_done.clear()
         self.thread = threading.Thread(target=worker, name=worker_name, daemon=True)
         self.thread.start()
@@ -274,8 +281,9 @@ class Transcriber(QObject):
             commit(buffer)
         return " ".join(committed).strip()
 
-    def _run_voz(self, chunks, meeting_options=None):
-        if self._voz_idle_unloaded:
+    def _run_voz(self, chunks, meeting_options=None, model="voz"):
+        label = LABELS[model]
+        if self._voz_idle_unloaded and self._model == model:
             self.prepare_voz()  # reload while the user is still speaking
         audio_directory = tempfile.TemporaryDirectory(prefix="neyra-audio-")
         audio_path = Path(audio_directory.name) / "recording.wav"
@@ -294,7 +302,7 @@ class Transcriber(QObject):
                         pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
                         wav.writeframes(pcm.tobytes())
                         has_audio = True
-                    self.partial.emit("Voz will show the transcript after recording stops...")
+                    self.partial.emit(f"{label} will show the transcript after recording stops...")
             if not has_audio:
                 return ""
             source_path = audio_path
@@ -314,20 +322,22 @@ class Transcriber(QObject):
                     if not clean_path.is_file():
                         raise RuntimeError("Clear did not produce a cleaned recording.")
                     source_path = clean_path
-            engine = self._start_voz()
-            self.model_status.emit("voz", "transcribing", "Transcribing with Python Voz...", 0)
+            engine = self._start_voz(model)
+            self.model_status.emit(model, "transcribing", f"Transcribing with {label}...", 0)
             def progress(fraction):
                 percent = round(fraction * 100)
-                self.model_status.emit("voz", "transcribing", f"Transcribing with Voz · {percent}%", percent)
-                self.partial.emit(f"Transcribing with Voz... {percent}%")
-            result = engine.transcribe(source_path, progress)
+                self.model_status.emit(model, "transcribing", f"Transcribing with {label} · {percent}%", percent)
+                self.partial.emit(f"Transcribing with {label}... {percent}%")
+            # Voz always times its words; Cohere does the extra work only for meetings.
+            extra = {"words": True} if model == "cohere" and meeting_options is not None else {}
+            result = engine.transcribe(source_path, progress, **extra)
             for event in [dict(result, event="result")]:
                 if event["event"] == "result":
                     text = str(event.get("text", "")).strip()
                     if meeting_options is not None and text:
                         words = validated_words(event.get("words"), duration)
                         if not words:
-                            raise RuntimeError("Voz returned speech without word timestamps. Update the Voz runtime and retry.")
+                            raise RuntimeError(f"{label} returned speech without word timestamps. Update Neyra and retry.")
                         self.partial.emit("Refining word timestamps with Align...")
                         analysis = self.meeting_models.request({
                             "operation": "analyze", "path": str(source_path), "words": words,
@@ -351,29 +361,35 @@ class Transcriber(QObject):
                         }
                     return text
                 elif event["event"] in ("error", "fatal"):
-                    raise RuntimeError(f"Voz failed: {event.get('message', 'Unknown model error')}")
+                    raise RuntimeError(f"{label} failed: {event.get('message', 'Unknown model error')}")
         except Exception:
             self._discard_voz()
             raise
         finally:
             audio_directory.cleanup()
 
-    def _start_voz(self):
+    def _start_voz(self, model=None):
         with self._voz_start_lock:
             if self._closed:
                 raise RuntimeError("Neyra is shutting down.")
+            model = model or self._model
+            if self._loaded_model != model:
+                self._discard_voz()
             if self._voz_engine is None:
-                from .voz import VozEngine
+                if model == "cohere":
+                    from .cohere import CohereEngine as Engine
+                else:
+                    from .voz import VozEngine as Engine
                 runtime = self._voz_runtime
-                engine = VozEngine(lambda state, detail, progress: self.model_status.emit("voz", state, detail, progress),
-                                   self._voz_closed, device=runtime)
+                engine = Engine(lambda state, detail, progress: self.model_status.emit(model, state, detail, progress),
+                                self._voz_closed, device=runtime)
                 if self._closed:
                     engine.close()
                     raise RuntimeError("Neyra is shutting down.")
-                self._voz_engine, self._voz_loaded_runtime = engine, runtime
+                self._voz_engine, self._voz_loaded_runtime, self._loaded_model = engine, runtime, model
                 self._voz_idle_unloaded = False
             self._voz_ready = True
-            self.model_status.emit("voz", "ready", self._voz_ready_text(), 100)
+            self.model_status.emit(model, "ready", self._voz_ready_text(), 100)
             return self._voz_engine
 
     def _discard_voz(self):

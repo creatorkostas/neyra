@@ -455,7 +455,7 @@ class NotetakerPanel(QWidget):
         language_row.addWidget(self.language_choice)
         language_row.addStretch()
         overview_box.addLayout(language_row)
-        timing_note = QLabel("Word timestamps use Voz + Align. Choose the spoken language for refinement.")
+        timing_note = QLabel("Word timestamps use Voz or Cohere, then Align. Choose the spoken language for refinement.")
         timing_note.setObjectName("muted")
         timing_note.setWordWrap(True)
         overview_box.addWidget(timing_note)
@@ -518,7 +518,7 @@ class NotetakerPanel(QWidget):
             self.search.clear()
 
     def show_capture_info(self):
-        QMessageBox.information(self, "Meeting capture", "Neyra records your default microphone and speaker output.\n\nMeetings use Voz for transcription and Align for word timestamps. Enable Speaker labels for Who, Clean audio for Clear, or Organize notes for suggested titles and Gist topic tags. These options apply to new recordings.\n\nOpen a saved meeting for its transcript, individual word times, an extractive summary and detected next steps. Model files download on first use; processing stays local.")
+        QMessageBox.information(self, "Meeting capture", "Neyra records your default microphone and speaker output.\n\nMeetings use Voz, or Cohere when you selected it, for transcription and Align for word timestamps. Enable Speaker labels for Who, Clean audio for Clear, or Organize notes for suggested titles and Gist topic tags. These options apply to new recordings.\n\nOpen a saved meeting for its transcript, individual word times, an extractive summary and detected next steps. Model files download on first use; processing stays local.")
 
     def processing_options(self):
         return {"speakers": self.speaker_toggle.isChecked(), "cleanup": self.cleanup_toggle.isChecked(), "organize": self.organize_toggle.isChecked(), "language": self.language_choice.currentData()}

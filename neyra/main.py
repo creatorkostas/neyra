@@ -242,7 +242,8 @@ class HistoryDashboard(QDialog):
         self.capture_busy = False
         self.records = load_records(self.settings, "history")[-500:]
         self.model_states = {"whistle": ("idle", "Whistle loads in the background and recognizes English.", -1),
-                             "voz": ("idle", "Voz downloads its model on first use. Select it to start loading.", -1)}
+                             "voz": ("idle", "Voz downloads its model on first use. Select it to start loading.", -1),
+                             "cohere": ("idle", "Cohere downloads its model on first use. Select it to start loading.", -1)}
         from .themes import apply_theme
         # The stylesheet is applied once, at the end: styling every widget as it is added is slower.
         QApplication.instance().setProperty("neyra_theme", "dark" if self.settings.value("theme", "light") == "dark" else "light")
@@ -435,7 +436,7 @@ class HistoryDashboard(QDialog):
         # Personal dictionary
         dictionary = QWidget()
         dictionary_layout = QVBoxLayout(dictionary)
-        dictionary_layout.addWidget(QLabel("Names and technical terms guide Whistle recognition. Voz does not support dictionary hints."))
+        dictionary_layout.addWidget(QLabel("Names and technical terms guide Whistle recognition. Voz and Cohere do not support dictionary hints."))
         word_row = QHBoxLayout()
         self.dictionary_input = QLineEdit()
         self.dictionary_input.setPlaceholderText("Word or phrase")
@@ -635,12 +636,14 @@ class HistoryDashboard(QDialog):
         self.mute_while_speaking_toggle.toggled.connect(lambda value: self.settings.setValue("mute_while_speaking", value))
         microphone.addWidget(self.mute_while_speaking_toggle)
 
-        engine = card("Speech model", "Whistle gives live English text. Voz supports 25 languages and returns text when you stop recording.", "Voice")
+        engine = card("Speech model", "Whistle gives live English text. Voz (25 languages) and Cohere (14) return text when you stop recording.", "Voice")
         self.speech_model_card = engine.parentWidget()
         self.engine_choice = DashboardComboBox()
         self.engine_choice.setAccessibleName("Transcription engine")
         self.engine_choice.addItem("Whistle · Lightweight, live English text", "whistle")
         self.engine_choice.addItem("Voz · Multilingual, final transcript", "voz")
+        if sys.platform != "darwin":  # its engine is Vulkan only
+            self.engine_choice.addItem("Cohere · Multilingual, final transcript", "cohere")
         saved_engine = self.settings.value("transcription_engine", "whistle")
         engine_index = self.engine_choice.findData(saved_engine)
         self.engine_choice.setCurrentIndex(engine_index if engine_index >= 0 else 0)
@@ -655,20 +658,20 @@ class HistoryDashboard(QDialog):
         engine.addWidget(self.model_status_label)
         self.retry_model_button = QPushButton("Load / retry model")
         engine.addWidget(self.retry_model_button, 0, Qt.AlignmentFlag.AlignLeft)
-        engine.addWidget(QLabel("Voz downloads its model on first use."))
+        engine.addWidget(QLabel("Voz and Cohere download their models on first use. Cohere needs a Vulkan GPU."))
         from .voz import runtime_choices
         self.voz_runtime_choice = DashboardComboBox()
-        self.voz_runtime_choice.setAccessibleName("Voz runtime")
+        self.voz_runtime_choice.setAccessibleName("Model runtime")
         for label, value in runtime_choices():
             self.voz_runtime_choice.addItem(label, value)
         self.voz_unload_choice = DashboardComboBox()
-        self.voz_unload_choice.setAccessibleName("Unload Voz when idle")
-        self.voz_unload_choice.setToolTip("Frees the memory Voz uses. It reloads when you start recording.")
+        self.voz_unload_choice.setAccessibleName("Unload model when idle")
+        self.voz_unload_choice.setToolTip("Frees the memory the model uses. It reloads when you start recording.")
         for minutes in (0, 1, 5, 15, 30, 60):
             label = "Unlimited (keep loaded)" if not minutes else f"{minutes} minute" + ("s" if minutes > 1 else "")
             self.voz_unload_choice.addItem(label, str(minutes))
-        for label, choice, key, default in (("Voz runtime", self.voz_runtime_choice, "voz_runtime", "auto"),
-                                            ("Unload Voz after idle for", self.voz_unload_choice, "voz_unload_minutes", "0")):
+        for label, choice, key, default in (("Model runtime", self.voz_runtime_choice, "voz_runtime", "auto"),
+                                            ("Unload model after idle for", self.voz_unload_choice, "voz_unload_minutes", "0")):
             choice.setCurrentIndex(max(0, choice.findData(str(self.settings.value(key, default)))))
             choice.currentIndexChanged.connect(lambda _, choice=choice, key=key: (
                 self.settings.setValue(key, choice.currentData()), self.voz_settings_changed.emit()))
@@ -1664,7 +1667,7 @@ class Assistant(QObject):
             self.engine.prepare_whistle()
             self.engine.release_voz()
         else:
-            self.engine.prepare_voz()
+            self.engine.prepare_voz(self.history.engine_choice.currentData())
 
     def apply_shortcut_settings(self, bindings):
         if self.closing:
@@ -2388,7 +2391,9 @@ class Assistant(QObject):
             self.history.notetaker.set_recovery(False)
             self.history.set_meeting_state("transcribing", "Processing meeting audio locally...")
             self.history.status_label.setText("Transcribing meeting...")
-            self.engine.run(chunks, model="voz", meeting_options=self.meeting_options)
+            # Whistle has no word times, so meetings fall back to Voz.
+            model = "cohere" if self.history.engine_choice.currentData() == "cohere" else "voz"
+            self.engine.run(chunks, model=model, meeting_options=self.meeting_options)
         except Exception as exc:
             self.error(str(exc))
 

@@ -1,0 +1,25 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// log_softmax of one frame's word timestamp logits, keeping only the labels of the transcript.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint x, stride, labels, y, count; };
+shared float part[64];
+
+void main() {
+    uint id = gl_LocalInvocationID.x, t = gl_WorkGroupID.x, row = x + t * stride;  // vec4 units
+    float best = -1e30;
+    for (uint i = id; i < stride; i += 64) { vec4 v = vec4(x4[row + i]); best = max(best, max(max(v.x, v.y), max(v.z, v.w))); }
+    part[id] = best;
+    barrier();
+    for (uint i = 0; i < 64; i++) best = max(best, part[i]);
+    barrier();
+    float sum = 0;
+    for (uint i = id; i < stride; i += 64) sum += dot(exp(vec4(x4[row + i]) - best), vec4(1));
+    part[id] = sum;
+    barrier();
+    sum = 0;
+    for (uint i = 0; i < 64; i++) sum += part[i];
+    float total = best + log(sum);
+    for (uint i = id; i < count; i += 64) hf[y + t * count + i] = float(x1[row * 4 + hu[labels + i]]) - total;
+}

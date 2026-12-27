@@ -30,6 +30,15 @@ Labs B.V. See `packaging/licenses/DesertAnt-LICENSE.md` and
 [the runtime notes](docs/providers-and-python-voz.md). Voz is powered by
 [Desert Ant Labs](https://desertant.com).
 
+## Cohere Transcribe
+
+The [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
+weights download on first use under the Apache License, version 2.0, and are not
+bundled. `neyra/cohere.py` follows the audio preprocessing of the Apache-2.0
+[Transformers](https://github.com/huggingface/transformers) feature extractor.
+`neyra/cohere_align.py` is a NumPy port of the word timestamp alignment in the
+same library's Cohere processor.
+
 ## Python meeting runtime
 
 `neyra/align_runtime.py`, `neyra/who_runtime.py`, `neyra/clear_runtime.py`, and

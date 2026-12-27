@@ -1,0 +1,44 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// softmax(q k' / sqrt(128)) * v for one lane (x) and head (y) per workgroup. SELF attends the
+// cached keys up to the current step, with 4 key heads; cross attention the lane's encoder frames.
+layout(constant_id = 0) const uint SELF = 0;
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint q, k, v, y, state, lane_stride; };
+const float SCALE = 0.08838834764831845;
+shared float score[512];
+shared float part[64];
+shared vec4 halves[64];
+
+void main() {
+    uint id = gl_LocalInvocationID.x, lane = gl_WorkGroupID.x, head = gl_WorkGroupID.y;
+    uint n = SELF == 1 ? u[state] + 1 : u[state + 4 + lane];
+    uint kv_head = SELF == 1 ? head / 2 : head, width = SELF == 1 ? 128 : 256;
+    uint keys = k + lane * lane_stride + kv_head * 32, values = v + lane * lane_stride + kv_head * 32;
+    vec4 query[32];
+    [[unroll]] for (uint c = 0; c < 32; c++) query[c] = vec4(x4[q + (lane * 8 + head) * 32 + c]);
+    float best = -1e30;
+    for (uint j = id; j < n; j += 64) {
+        float sum = 0;
+        [[unroll]] for (uint c = 0; c < 32; c++) sum += dot(query[c], vec4(x4[keys + j * width + c]));
+        score[j] = sum * SCALE;
+        best = max(best, score[j]);
+    }
+    part[id] = best;
+    barrier();
+    for (uint i = 0; i < 64; i++) best = max(best, part[i]);
+    barrier();
+    float sum = 0;
+    for (uint j = id; j < n; j += 64) { score[j] = exp(score[j] - best); sum += score[j]; }
+    part[id] = sum;
+    barrier();
+    sum = 0;
+    for (uint i = 0; i < 64; i++) sum += part[i];
+    // Two invocations per channel group, each summing every other key.
+    vec4 result = vec4(0);
+    for (uint j = id / 32; j < n; j += 2) result += score[j] * vec4(x4[values + j * width + id % 32]);
+    halves[id] = result;
+    barrier();
+    if (id < 32) y4[y + (lane * 8 + head) * 32 + id] = f16vec4((halves[id] + halves[id + 32]) / sum);
+}

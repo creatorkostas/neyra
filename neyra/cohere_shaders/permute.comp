@@ -1,0 +1,15 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// [time, 16 frequencies, 256 channels] to [time, channel, frequency], the order of the 4-bit
+// projection, whose blocks of 32 inputs cannot be reordered. One frame per workgroup.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint x, y; };
+
+void main() {
+    uint t = gl_WorkGroupID.x;
+    for (uint n = gl_LocalInvocationID.x; n < 1024; n += 64) {
+        uint from = x + t * 4096 + (n % 4) * 4 * 256 + n / 4;  // x counts scalars
+        y4[y + t * 1024 + (n / 4) * 4 + n % 4] = f16vec4(x1[from], x1[from + 256], x1[from + 512], x1[from + 768]);
+    }
+}

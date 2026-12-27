@@ -1,0 +1,6 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 1) in;
+layout(push_constant) uniform Push { uint state; };
+void main() { if (u[state] < 510) u[state] += 1; }

@@ -99,6 +99,7 @@ def main():
         # A top-level "neyra" data directory collides with the Neyra executable
         # on case-insensitive macOS volumes.
         "--include-data-dir=neyra/voz_shaders=assets/voz_shaders",
+        "--include-data-dir=neyra/cohere_shaders=assets/cohere_shaders",
         "--include-package-data=soundcard",
         "--output-dir=dist",
         "--assume-yes-for-downloads",

@@ -1,0 +1,28 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// RMSNorm over each 96-channel head, then the rotary position embedding, in place.
+// One row (x) and head (y) per workgroup.
+layout(local_size_x = 24) in;
+layout(push_constant) uniform Push { uint x, scale, cosines, sines; };
+shared float part[24];
+
+void main() {
+    uint id = gl_LocalInvocationID.x, row = gl_WorkGroupID.x;
+    uint base = x + row * (WIDTH / 4) + gl_WorkGroupID.y * 24;
+    vec4 v = vec4(y4[base + id]);
+    part[id] = dot(v, v);
+    barrier();
+    float squares = 0;
+    for (uint i = 0; i < 24; i++) squares += part[i];
+    float unit = inversesqrt(squares / 96 + 2.44140625e-10);
+    v *= unit * wf4[scale + id];
+    y4[base + id] = f16vec4(v);
+    memoryBarrierBuffer();
+    barrier();
+    uint pair = id % 12;
+    vec4 a = vec4(y4[base + pair]), b = vec4(y4[base + 12 + pair]);
+    vec4 cosine = wf4[cosines + row * 12 + pair], sine = wf4[sines + row * 12 + pair];
+    barrier();  // both halves are read before either is rotated
+    y4[base + id] = f16vec4(id < 12 ? a * cosine - b * sine : b * cosine + a * sine);
+}

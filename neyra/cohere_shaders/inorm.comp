@@ -1,0 +1,38 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// Norm over all channels and frames together, then per-channel affine weights.
+// One channel per workgroup: STEP 0 reduces it, STEP 1 combines all 256 reductions and applies.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint x, y, scale, bias, frames, stats, stage; };
+shared float part[64];
+
+float gather() {
+    float total = 0;
+    for (uint n = 0; n < 64; n++) total += part[n];
+    return total;
+}
+
+void main() {
+    uint id = gl_LocalInvocationID.x, c = gl_WorkGroupID.x;
+    if (stage == 0) {
+        float sum = 0, squares = 0;
+        for (uint t = id; t < frames; t += 64) sum += yf[x + t * 256 + c];
+        part[id] = sum;
+        barrier();
+        float mean = gather() / frames;
+        barrier();
+        for (uint t = id; t < frames; t += 64) { float v = yf[x + t * 256 + c] - mean; squares += v * v; }
+        part[id] = squares;
+        barrier();
+        float variance = gather() / frames;
+        if (id == 0) { yf[stats + c * 2] = mean; yf[stats + c * 2 + 1] = variance; }
+        return;
+    }
+    float mean = 0, variance = 0;
+    for (uint k = 0; k < 256; k++) mean += yf[stats + k * 2];
+    mean /= 256;
+    for (uint k = 0; k < 256; k++) { float d = yf[stats + k * 2] - mean; variance += yf[stats + k * 2 + 1] + d * d; }
+    float unit = inversesqrt(variance / 256 + 1e-5) * wf4[scale + c / 4][c % 4], shift = wf4[bias + c / 4][c % 4];
+    for (uint t = id; t < frames; t += 64) y1[y + t * 256 + c] = float16_t((yf[x + t * 256 + c] - mean) * unit + shift);
+}

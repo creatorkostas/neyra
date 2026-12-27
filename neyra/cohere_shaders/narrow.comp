@@ -1,0 +1,11 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// fp32 rows of "width" vec4s to fp16, one row per workgroup.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint x, y, width; };
+
+void main() {
+    uint row = gl_WorkGroupID.x * width;
+    for (uint i = gl_LocalInvocationID.x; i < width; i += 64) y4[y + row + i] = f16vec4(yf4[x + row + i]);
+}

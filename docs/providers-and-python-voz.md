@@ -43,6 +43,46 @@ both `whistle.cact` and `needle3.cact`. Source runs can set
 `NEYRA_NEEDLE_WEIGHTS` to a local Needle 3 `.cact` file. The Python package already
 includes Needle; no external assistant is required for tools.
 
+## Cohere runtime
+
+`neyra/cohere.py` runs the 4-bit ONNX export of Cohere Transcribe 2.0 Nano from
+`onnx-community/cohere-transcribe-2.0-nano-ONNX`, pinned to one revision. Audio
+longer than 35 seconds is cut at pauses. It uses verbatim mode with automatic
+language detection. Set `NEYRA_COHERE_MODEL_DIR` to use an already downloaded copy.
+
+Cohere runs only on Neyra's own Vulkan engine, `neyra/cohere_gpu.py`; it does
+not use ONNX Runtime. The pinned `.onnx` files are read as weight containers by
+the engine's own parser. The whole model runs on Vulkan compute: log-mel front
+end, encoder, greedy decoder (four chunks at a time) and the word timing heads.
+Weights stay 4-bit in video memory (about 400 MB, plus 165 MB of working buffers).
+
+There is no CPU runtime: with Model runtime set to CPU or WebGPU, or without a
+usable Vulkan GPU, Cohere reports an error and Voz or Whistle must be used. It is
+hidden on macOS. A discrete GPU is preferred, then an integrated one. After a GPU
+failure the engine is restarted once for the same audio. The shaders are in
+`neyra/cohere_shaders/`, with the compiled SPIR-V beside them; rebuild a changed
+one with `glslc --target-env=vulkan1.2 -O x.comp -o x.spv`.
+
+Meetings ask for word times. `neyra/cohere_align.py` aligns the transcript to the
+word head by CTC on 80 ms frames, then places each word's start and end on the
+boundary head's 10 ms frames. Set `NEYRA_COHERE_MODEL_DIR` when running
+`tests/test_cohere_gpu.py` to include the accuracy checks, and
+`NEYRA_COHERE_TEST_WAV` (speech) to compare text and word times with ONNX
+Runtime, which only the tests use, as a reference.
+
+Measured once on a Windows 11 PC with a Radeon RX 6600:
+
+| Runtime | 10 s clip | 300 s recording | Committed memory: loaded / unloaded |
+|---|---|---|---|
+| Vulkan | 0.14 s | 1.8 s | 1.07 / 0.62 GB |
+| Vulkan with word times | 0.15 s | 2.1 s | the same |
+
+The baseline process without a model committed 0.39 GB. Under Vulkan the model
+uses 0.6 GB of video memory, and the working set drops to about 60 MB after use.
+Windows still commits system memory for video memory, so committed memory cannot
+reach zero. The encoder agrees with ONNX Runtime within 0.3% on speech (up to 4%
+on a synthetic tone, from FP16).
+
 ## Voz runtime
 
 `neyra/voz.py` replaces the JavaScript/WASM host with Python, NumPy, and native

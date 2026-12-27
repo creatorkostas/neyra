@@ -1,0 +1,14 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// Five dilated frames side by side, so the next 5-wide convolution is one matrix product.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint x, y; int frames, dilation; };
+
+void main() {
+    int t = int(gl_WorkGroupID.x);
+    for (uint n = gl_LocalInvocationID.x; n < 320; n += 64) {
+        int s = t + (int(n / 64) - 2) * dilation;
+        y4[y + t * 320 + n] = s < 0 || s >= frames ? f16vec4(0) : x4[x + s * 64 + n % 64];
+    }
+}

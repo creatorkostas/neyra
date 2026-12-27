@@ -1,0 +1,21 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// RMSNorm over SIZE channels of an fp32 residual into fp16, one row per workgroup.
+layout(constant_id = 0) const uint SIZE = 768;
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint x, y, scale; };
+shared float part[64];
+
+void main() {
+    uint id = gl_LocalInvocationID.x, row = gl_WorkGroupID.x * (SIZE / 4);
+    vec4 v[SIZE / 256];
+    float sum = 0;
+    [[unroll]] for (uint i = 0; i < SIZE / 256; i++) { v[i] = yf4[x + row + i * 64 + id]; sum += dot(v[i], v[i]); }
+    part[id] = sum;
+    barrier();
+    float squares = 0;
+    for (uint i = 0; i < 64; i++) squares += part[i];
+    float unit = inversesqrt(squares / SIZE + 2.44140625e-10);
+    [[unroll]] for (uint i = 0; i < SIZE / 256; i++) y4[y + row + i * 64 + id] = f16vec4(v[i] * unit * wf4[scale + i * 64 + id]);
+}

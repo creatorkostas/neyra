@@ -1,6 +1,6 @@
 # Neyra — Your personal voice workspace
 
-A local dictation dashboard and floating recording overlay for Windows 10/11, Linux, and Apple silicon Macs. Cactus Whistle recognizes English and shows live text every few seconds. Desert Ant Voz supports 25 languages and produces its transcript after recording stops. Whistle runs on your CPU; Voz uses a supported GPU when there is one. X11 has the best Linux shortcut support; see the Wayland limitations below.
+A local dictation dashboard and floating recording overlay for Windows 10/11, Linux, and Apple silicon Macs. Cactus Whistle recognizes English and shows live text every few seconds. Desert Ant Voz (25 languages) and Cohere Transcribe 2.0 Nano (14 languages) produce their transcript after recording stops. Whistle runs on your CPU; Voz uses a supported GPU when there is one. X11 has the best Linux shortcut support; see the Wayland limitations below.
 
 PC audio is muted while you record dictation, reminder commands, or assistant commands, and its previous mute state is restored when you stop. Disable **Mute PC audio while I speak** under **Settings → Voice → Microphone**. Meeting recording and microphone testing keep PC audio available.
 
@@ -33,6 +33,8 @@ uv run python -m neyra.main
 This uses the Python 3.12 version specified in `.python-version`.
 
 In **Settings → Voice → Speech model**, choose **Whistle** for live text or **Voz** for a final transcript after recording stops. Selecting an engine loads its model in the background. Voz downloads about 1.2 GB on first use and caches the files locally. On a GPU its weights live in about 1.2 GB of video memory and Windows reserves about as much system memory (commit) until Voz unloads. On the CPU it uses 2–3 GB of RAM and at most four inference threads. **Voz runtime** chooses Automatic, Vulkan, WebGPU, or CPU; the model status shows which one is running. **Unload Voz after idle for** frees that memory after 1 to 60 minutes without a recording, and Voz reloads when you next start recording. The default is Unlimited, which keeps it loaded. Switching to Whistle unloads Voz.
+
+**Cohere** is a second multilingual final-transcript model, including Greek. It downloads about 550 MB of 4-bit ONNX weights on first use and detects the spoken language. It runs only on Neyra's own Vulkan engine, so it needs a Vulkan GPU (Windows or Linux). With Model runtime set to CPU or WebGPU it reports an error. It shares the idle-unload setting with Voz, and only one of the two stays in memory. Cohere times words with its own model heads, so meetings use it when it is selected; with Whistle selected they use Voz.
 
 The Home capture bar shows model loading and transcription status. Voz uses Python and ONNX Runtime, runs the encoder on the GPU through Vulkan on Windows, WebGPU on Linux, or CoreML on macOS, and needs no Node.js installation. Model weights download on first use. See [providers and Python Voz](docs/providers-and-python-voz.md) for setup, measured results, and current validation limits.
 

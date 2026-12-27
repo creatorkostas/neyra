@@ -1,0 +1,29 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// 400-sample Hann window, 512-point DFT, mel filters and log for one frame per workgroup.
+// The audio is pre-emphasized and zero-padded; the window is baked into the DFT table.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint audio, y, dft, filters; float guard; };
+const uint BINS = 257;
+shared float frame[400];
+shared vec4 power[65];  // 257 bins, padded
+
+void main() {
+    uint id = gl_LocalInvocationID.x, t = gl_WorkGroupID.x;
+    for (uint n = id; n < 400; n += 64) frame[n] = xf[audio + t * 160 + 56 + n];
+    barrier();
+    for (uint f = id; f < 65; f += 64) {
+        vec4 re = vec4(0), im = vec4(0);
+        for (uint n = 0; n < 400; n++) {
+            re += frame[n] * wf4[dft + n * 130 + f];
+            im += frame[n] * wf4[dft + n * 130 + 65 + f];
+        }
+        power[f] = re * re + im * im;
+    }
+    barrier();
+    if (id >= 32) return;
+    vec4 sum = vec4(0);
+    for (uint f = 0; f < BINS; f++) sum += power[f / 4][f % 4] * wf4[filters + f * 32 + id];
+    yf4[y + t * 32 + id] = log(sum + guard);
+}

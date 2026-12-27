@@ -12,6 +12,7 @@ DEVICE_LOCAL, HOST_VISIBLE, HOST_COHERENT, HOST_CACHED = 1, 2, 4, 8
 STORAGE, TRANSFER_SRC, TRANSFER_DST = 0x20, 1, 2
 # Barrier sides as (pipeline stage, access mask).
 SHADER, ANY_WRITE, HOST_READ = (0x800, 0x60), (0x10000, 0x10000), (0x4000, 0x2000)
+ANY_ACCESS = (0x10000, 0x18000)
 
 
 class VulkanError(RuntimeError):

@@ -1,0 +1,27 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// The most likely of 16384 tokens for one lane per workgroup, written as the next step's input.
+// Steps still inside the prompt keep the prompt token.
+layout(constant_id = 0) const uint PROMPT = 6;
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Push { uint logits, state, tokens; };
+shared float top[64];
+shared uint where_[64];
+
+void main() {
+    uint id = gl_LocalInvocationID.x, lane = gl_WorkGroupID.x;
+    float best = -1e30;
+    uint at = 0;
+    for (uint i = id * 64; i < id * 64 + 64; i++) {
+        vec4 v = yf4[logits + lane * 4096 + i];
+        for (uint j = 0; j < 4; j++) if (v[j] > best) { best = v[j]; at = i * 4 + j; }
+    }
+    top[id] = best;
+    where_[id] = at;
+    barrier();
+    if (id != 0) return;
+    for (uint i = 1; i < 64; i++) if (top[i] > best) { best = top[i]; at = where_[i]; }
+    uint step = u[state];
+    if (step + 1 >= PROMPT && step + 1 < 512) u[tokens + (step + 1) * LANES + lane] = at;
+}
