@@ -244,6 +244,9 @@ class HistoryDashboard(QDialog):
         self.model_states = {"whistle": ("idle", "Whistle loads in the background and recognizes English.", -1),
                              "voz": ("idle", "Voz downloads its model on first use. Select it to start loading.", -1),
                              "cohere": ("idle", "Cohere downloads its model on first use. Select it to start loading.", -1)}
+        from .tinyasr import LANGUAGES
+        for key, language in LANGUAGES.items():
+            self.model_states[key] = ("idle", f"TinyASR {language} downloads on first use.", -1)
         from .themes import apply_theme
         # The stylesheet is applied once, at the end: styling every widget as it is added is slower.
         QApplication.instance().setProperty("neyra_theme", "dark" if self.settings.value("theme", "light") == "dark" else "light")
@@ -436,7 +439,7 @@ class HistoryDashboard(QDialog):
         # Personal dictionary
         dictionary = QWidget()
         dictionary_layout = QVBoxLayout(dictionary)
-        dictionary_layout.addWidget(QLabel("Names and technical terms guide Whistle recognition. Voz and Cohere do not support dictionary hints."))
+        dictionary_layout.addWidget(QLabel("Names and technical terms guide Whistle and TinyASR recognition. Voz and Cohere do not support dictionary hints."))
         word_row = QHBoxLayout()
         self.dictionary_input = QLineEdit()
         self.dictionary_input.setPlaceholderText("Word or phrase")
@@ -636,7 +639,7 @@ class HistoryDashboard(QDialog):
         self.mute_while_speaking_toggle.toggled.connect(lambda value: self.settings.setValue("mute_while_speaking", value))
         microphone.addWidget(self.mute_while_speaking_toggle)
 
-        engine = card("Speech model", "Whistle gives live English text. Voz (25 languages) and Cohere (14) return text when you stop recording.", "Voice")
+        engine = card("Speech model", "Whistle and TinyASR show live text. Voz (25 languages) and Cohere (14) return text when you stop recording.", "Voice")
         self.speech_model_card = engine.parentWidget()
         self.engine_choice = DashboardComboBox()
         self.engine_choice.setAccessibleName("Transcription engine")
@@ -644,6 +647,9 @@ class HistoryDashboard(QDialog):
         self.engine_choice.addItem("Voz · Multilingual, final transcript", "voz")
         if sys.platform != "darwin":  # its engine is Vulkan only
             self.engine_choice.addItem("Cohere · Multilingual, final transcript", "cohere")
+            from .tinyasr import LANGUAGES
+            for key, language in LANGUAGES.items():
+                self.engine_choice.addItem(f"TinyASR · {language}, live text", key)
         saved_engine = self.settings.value("transcription_engine", "whistle")
         engine_index = self.engine_choice.findData(saved_engine)
         self.engine_choice.setCurrentIndex(engine_index if engine_index >= 0 else 0)
@@ -651,14 +657,23 @@ class HistoryDashboard(QDialog):
             lambda _: self.settings.setValue("transcription_engine", self.engine_choice.currentData()))
         self.engine_choice.currentIndexChanged.connect(self.refresh_model_status)
         engine.addWidget(self.engine_choice)
+        self.tiny_open = QPushButton("Open TinyASR transcript")
+        engine.addWidget(self.tiny_open)
         self.model_status_label = QLabel()
         self.model_status_label.setObjectName("settingStatus")
         self.model_status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.model_status_label.setWordWrap(True)
         engine.addWidget(self.model_status_label)
         self.retry_model_button = QPushButton("Load / retry model")
-        engine.addWidget(self.retry_model_button, 0, Qt.AlignmentFlag.AlignLeft)
-        engine.addWidget(QLabel("Voz and Cohere download their models on first use. Cohere needs a Vulkan GPU."))
+        self.manage_downloads_button = QPushButton("Manage downloads…")
+        actions = QHBoxLayout()
+        actions.addWidget(self.retry_model_button)
+        actions.addWidget(self.manage_downloads_button)
+        actions.addStretch()
+        engine.addLayout(actions)
+        requirements = QLabel("Models download on first use. Cohere needs Vulkan. TinyASR requires a discrete Vulkan GPU. Auto downloads both language packs and TinyLID (about 72 MB total).")
+        requirements.setWordWrap(True)
+        engine.addWidget(requirements)
         from .voz import runtime_choices
         self.voz_runtime_choice = DashboardComboBox()
         self.voz_runtime_choice.setAccessibleName("Model runtime")
@@ -859,6 +874,11 @@ class HistoryDashboard(QDialog):
         state, detail, percent = self.model_states[model]
         self.capture.set_model_status(model, state, detail, percent)
         self.model_status_label.setText(detail)
+        tiny = model.startswith("tiny_")
+        self.tiny_open.setVisible(tiny)
+        if not (os.environ.get("NEYRA_VOZ_DEVICE") or os.environ.get("NEYRA_VOZ_ONNX_PROVIDER")):
+            self.voz_runtime_choice.setEnabled(not tiny)
+            self.voz_runtime_choice.setToolTip("TinyASR uses Vulkan only." if tiny else "")
         self.retry_model_button.setEnabled(state not in ("loading", "downloading", "transcribing", "ready"))
 
     def set_capture_busy(self, busy):
@@ -866,7 +886,8 @@ class HistoryDashboard(QDialog):
         self.shortcut_panel.set_busy(busy)
         self.data_panel.set_busy(busy)
         self.export_notes_button.setEnabled(not busy)
-        for control in (self.mic_choice, self.refresh_mics_button, self.test_mic_button, self.engine_choice):
+        for control in (self.mic_choice, self.refresh_mics_button, self.test_mic_button, self.engine_choice,
+                        self.manage_downloads_button):
             control.setEnabled(not busy)
         if busy:
             self.retry_model_button.setEnabled(False)
@@ -1474,11 +1495,16 @@ class Assistant(QObject):
         self.reminder_timer.timeout.connect(self.check_reminders)
         self.engine.model_status.connect(self.history.set_model_status)
         self.history.capture.toggle_requested.connect(self.toggle_capture)
+        self.tiny_window = None
+        self.history.tiny_open.clicked.connect(self.open_tiny)
+        self.history.capture.tiny_open.clicked.connect(self.open_tiny)
         self.history.test_mic_button.clicked.connect(self.toggle_microphone_test)
         self.history.refresh_mics_button.clicked.connect(self.refresh_microphones)
         self.history.mic_choice.currentIndexChanged.connect(self.stop_microphone_test)
         self.history.pages.currentChanged.connect(self.stop_microphone_test)
         self.history.setup_closed.connect(self.stop_microphone_test)
+        self.downloads_dialog = None
+        self.history.manage_downloads_button.clicked.connect(self.manage_downloads)
         self.history.retry_model_button.clicked.connect(self.prepare_selected_engine)
         self.history.closed.connect(self.dashboard_closed)
         self.history.history_cleared.connect(self.clear_last_transcript)
@@ -1661,6 +1687,15 @@ class Assistant(QObject):
     def apply_voz_settings(self):
         self.engine.configure_voz(self.history.voz_runtime_choice.currentData(),
                                   int(self.history.voz_unload_choice.currentData()))
+
+    def manage_downloads(self):
+        if self.closing or self.history.capture_busy:
+            return
+        if self.downloads_dialog is None:
+            from .downloads_ui import DownloadsDialog
+            self.downloads_dialog = DownloadsDialog(self)
+        self.downloads_dialog.open()
+        self.downloads_dialog.scan()
 
     def prepare_selected_engine(self, *_):
         if self.history.engine_choice.currentData() == "whistle":
@@ -1932,6 +1967,17 @@ class Assistant(QObject):
         else:
             self.start_reminder()
 
+    def open_tiny(self):
+        if self.tiny_window is None:
+            from .tiny_ui import TranscriptWindow
+            self.tiny_window = TranscriptWindow(self)
+        window = self.tiny_window
+        window.languages.setCurrentIndex(max(0, window.languages.findData(self.history.engine_choice.currentData())))
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    @Slot()
     def toggle_capture(self):
         self.stop() if self.recording else self.toggle()
 
@@ -2107,7 +2153,7 @@ class Assistant(QObject):
             self.speaker_mute.end()
 
     @Slot()
-    def start(self, mode="dictation", *, hands_free_id=None):
+    def start(self, mode="dictation", *, hands_free_id=None, file_path=None):
         if self.closing or self.recording or self.notetaker_active:
             return
         if self.processing:
@@ -2142,9 +2188,16 @@ class Assistant(QObject):
         self.overlay.text = 'Say "remind me in an hour to..."' if mode == "reminder" else "Speak now..."
         if mode == "assistant":
             self.overlay.set_assistant_state("Listening", "Speak naturally. Pause when you finish." if self._hands_free_turn else "Speak naturally. Release the keys when you finish.")
-        self.overlay.show()
-        chunks = queue.Queue()
+        if mode != "tiny":
+            self.overlay.show()
         try:
+            chunks = self.tiny_window.prepare(file_path) if mode == "tiny" else queue.Queue()
+            if mode == "tiny" and file_path:
+                self.processing = True
+                self.update_controls()
+                self.run_capture(chunks)
+                self.tiny_window.start_file()
+                return
             self.recorder = self.handsfree.handoff(hands_free_id, chunks) if self._hands_free_turn else self.create_microphone(chunks, self.level_changed.emit)
             if self._hands_free_turn:
                 self.recorder.level = self.level_changed.emit
@@ -2156,10 +2209,13 @@ class Assistant(QObject):
             self.recording_started = time.monotonic()
             self.history.status_label.setText("Listening...")
             self.update_controls()
-            hints = self.history.dictionary_words() + list(self.history.vocabulary_corrections().values()) + list(self.history.snippets())
-            self.engine.run(chunks, keywords=hints, model=self.history.engine_choice.currentData())
+            self.run_capture(chunks)
         except Exception as exc:
             self.error(str(exc))
+
+    def run_capture(self, chunks):
+        hints = self.history.dictionary_words() + list(self.history.vocabulary_corrections().values()) + list(self.history.snippets())
+        self.engine.run(chunks, keywords=hints, model=self.history.engine_choice.currentData())
 
     @Slot()
     def stop(self):
@@ -2167,6 +2223,9 @@ class Assistant(QObject):
         self.recording = False
         if self.active_mode in ("reminder", "assistant"):
             self.reminder_command_time = time.time()
+        if self.active_mode == "tiny":
+            self.tiny_window.record.setEnabled(False)
+            self.tiny_window.status.setText("Finishing transcript…")
         self.recording_duration = time.monotonic() - self.recording_started
         self.processing = True
         self.history.status_label.setText("Transcribing...")
@@ -2204,6 +2263,9 @@ class Assistant(QObject):
             return
         if self.closing or self._discard_assistant_transcript:
             return
+        if self.active_mode == "tiny":
+            self.tiny_window.preview(text)
+            return
         self.history.status_label.setText("Listening..." if self.recording else "Processing meeting..." if self.active_mode == "notetaker" else "Transcribing..." if self.processing else "Preparing model...")
         self.history.status_label.setToolTip(text)
         if self.active_mode == "notetaker":
@@ -2224,6 +2286,13 @@ class Assistant(QObject):
         self.audio_monitor.check_resume()
         self.processing = False
         self.history.input_meter.reset()
+        if self.active_mode == "tiny":
+            self.active_mode = "dictation"
+            self.tiny_window.finish(text, self._audio_interruption)
+            self._audio_interruption = ""
+            self.history.status_label.setText("Ready")
+            self.update_controls()
+            return
         if self._discard_assistant_transcript:
             self._discard_assistant_transcript = False
             self._hands_free_turn = False
@@ -2468,6 +2537,9 @@ class Assistant(QObject):
                 self.recorder.stop()
             except Exception as exc:
                 message += f"; microphone cleanup: {exc}"
+        if self.active_mode == "tiny":
+            self.tiny_window.finish("", message)
+            self.active_mode = "dictation"
         if self._discard_assistant_transcript:
             self._discard_assistant_transcript = False
             self.processing = False
@@ -2531,6 +2603,10 @@ class Assistant(QObject):
         if self.closing:
             return
         self.closing = True
+        if getattr(self, "tiny_window", None):
+            self.tiny_window.stop_playback()
+            if self.tiny_window.decoder:
+                self.tiny_window.decoded()
         self.handsfree.close()
         self.audio_monitor.close()
         self.assistant_overlay_timer.stop()

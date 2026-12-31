@@ -1,4 +1,4 @@
-"""Whistle live and optional Voz or Cohere inference workers."""
+"""Live Whistle and TinyASR dictation, plus Voz and Cohere inference workers."""
 import queue
 import tempfile
 import threading
@@ -6,6 +6,7 @@ import wave
 from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QObject, Signal
+from .tinyasr import LANGUAGES
 from .meeting import MeetingModels, validated_words, label_words, suggested_title
 from .whistle_runtime import WHISTLE_LOCK
 
@@ -24,8 +25,8 @@ WINDOW_MIN_SAMPLES = round(WINDOW_MIN_SECONDS * SAMPLE_RATE)
 PAUSE_RATIO = 10 ** (-12 / 10)
 PAUSE_FRAMES = 3  # 60 ms
 SILENCE = 1e-5  # mean square below this is room noise, which the model may hallucinate on
-# Final-transcript models. They share the _voz_ load, idle and unload lifecycle, one in memory at a time.
-LABELS = {"voz": "Voz", "cohere": "Cohere"}
+# Downloadable models. They share the _voz_ load, idle and unload lifecycle, one in memory at a time.
+LABELS = {"voz": "Voz", "cohere": "Cohere", **{k: f"TinyASR {v}" for k, v in LANGUAGES.items()}}
 
 
 def window_end(samples):
@@ -126,6 +127,24 @@ class Transcriber(QObject):
         self._voz_wanted = self._voz_idle_unloaded = False
         self._settle_voz_later()
 
+    def remove_download(self, modes, delete):
+        """Serialize cache changes with engine loading and unloading."""
+        if not self._voz_start_lock.acquire(timeout=1):
+            raise RuntimeError("Wait for the model to finish loading, then try again.")
+        try:
+            if self._closed or not self._worker_done.is_set():
+                raise RuntimeError("Finish the current transcription first.")
+            if self._voz_wanted and self._model in modes:
+                raise RuntimeError("Switch to a different speech model first.")
+            if self._voz_engine is not None and self._loaded_model in modes:
+                if self._voz_idle_timer:
+                    self._voz_idle_timer.cancel()
+                    self._voz_idle_timer = None
+                self._discard_voz()
+            delete()
+        finally:
+            self._voz_start_lock.release()
+
     def _settle_voz_later(self):
         if self._voz_engine is not None:  # a load in progress settles itself when it ends
             # A load can hold the lock for minutes; neither the GUI nor a finished recording may wait for it.
@@ -205,7 +224,7 @@ class Transcriber(QObject):
             raise RuntimeError("Neyra is shutting down.")
         if model != "whistle" and model not in LABELS:
             raise ValueError(f"Unknown transcription engine: {model}")
-        if meeting_options is not None and model not in LABELS:
+        if meeting_options is not None and model not in ("voz", "cohere"):
             raise ValueError("Meeting word timestamps require Voz or Cohere, and Align.")
         if self.thread and self.thread.is_alive():
             # A completion signal can reach the UI just before Python marks its
@@ -220,7 +239,10 @@ class Transcriber(QObject):
             result = None
             failure = None
             try:
-                if model in LABELS:
+                if model in LANGUAGES:
+                    engine = self._start_voz(model)
+                    result = engine.stream(chunks, keywords, self.partial.emit)
+                elif model in LABELS:
                     result = self._run_voz(chunks, meeting_options=meeting_options, model=model)
                 else:
                     self._wait_for_whistle()
@@ -376,7 +398,11 @@ class Transcriber(QObject):
             if self._loaded_model != model:
                 self._discard_voz()
             if self._voz_engine is None:
-                if model == "cohere":
+                if model in LANGUAGES:
+                    from functools import partial
+                    from .tinyasr import AUTO, AutoEngine, TinyEngine
+                    Engine = partial(AutoEngine if model in AUTO else TinyEngine, model)
+                elif model == "cohere":
                     from .cohere import CohereEngine as Engine
                 else:
                     from .voz import VozEngine as Engine

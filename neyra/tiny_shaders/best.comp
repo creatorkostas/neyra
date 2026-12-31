@@ -1,0 +1,29 @@
+#version 450
+layout(local_size_x=128) in;
+layout(binding=1) readonly buffer Arena {float x[];};
+layout(binding=2) buffer IO {float io[];};
+layout(push_constant) uniform Args {int src;};
+shared float scores[128];
+shared int ids[128];
+
+void main(){
+    int lane=int(gl_LocalInvocationID.x);
+    int best=lane;
+    for(int j=lane+128;j<1056;j+=128)
+        if(x[src+j]>x[src+best]) best=j;
+    scores[lane]=x[src+best];
+    ids[lane]=best;
+    barrier();
+    for(int step=64;step>0;step/=2){
+        if(lane<step){
+            int other=lane+step;
+            if(scores[other]>scores[lane] ||
+               (scores[other]==scores[lane] && ids[other]<ids[lane])){
+                scores[lane]=scores[other];
+                ids[lane]=ids[other];
+            }
+        }
+        barrier();
+    }
+    if(lane==0)io[0]=float(ids[0]);
+}

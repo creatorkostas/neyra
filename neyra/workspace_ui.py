@@ -361,7 +361,7 @@ def settings(w):
             ("Help", "help", w.show_help, "setup guide", None))),
         ("Voice", (
             ("Microphone", "dictation", card(w.mic_choice), "input test mute audio", w.mic_choice),
-            ("Speech model", "wave", card(w.engine_choice), "engine whistle voz cohere language runtime", w.engine_choice),
+            ("Speech model", "wave", card(w.engine_choice), "engine whistle voz cohere tinyasr greek language runtime download delete storage piper", w.engine_choice),
             ("Assistant voice", "assistant", card(w.piper_voice_choice), "piper speak read aloud speed conversation memory", w.piper_voice_choice),
             ("Hands-free assistant", "assistant", card(w.hands_free_toggle), "wake phrase listen", None),
             ("Formatting", "style", goto(5), "transcription style cleanup prompt", None),

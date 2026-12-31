@@ -11,6 +11,7 @@ import tempfile
 
 from .assistant_tools import AgendaStore
 from .meeting import validated_words
+from .tinyasr import LANGUAGES
 from .reminders import ReminderStore
 from .shortcuts import DEFAULT_SHORTCUTS, upgrade_bindings, validate_bindings
 from .text_tools import CHATGPT_STYLE, STYLES
@@ -29,7 +30,7 @@ _VALUE_DEFAULTS = {
 }
 _CHOICES = {
     "style": set(STYLES),
-    "transcription_engine": {"whistle", "voz", "cohere"},
+    "transcription_engine": {"whistle", "voz", "cohere", *LANGUAGES},
     "dictation_mode": {"hold", "toggle"},
     "meeting_language": {"en", "es", "fr", "it", "pt", "de", "ja", "ko", "zh"},
 }
