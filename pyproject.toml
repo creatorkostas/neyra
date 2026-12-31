@@ -37,7 +37,7 @@ neyra = ["voz_shaders/*", "cohere_shaders/*", "tiny_shaders/*"]
 [project.optional-dependencies]
 build = ["nuitka>=4.4.4", "ordered-set>=4.1", "zstandard>=0.26.0"]
 companion = [
-    "cryptography>=44",
+    "cryptography>=51.0.1",
     "qrcode[pil]>=8,<9",
     "zeroconf>=0.154.1,<1",
 ]
