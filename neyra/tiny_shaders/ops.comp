@@ -1,0 +1,201 @@
+#version 450
+layout(local_size_x=128) in;
+layout(binding=0) readonly buffer Weights {float w[];};
+#include "packed.glsl"
+layout(binding=1) buffer Arena {float x[];};
+layout(binding=2) buffer IO {float io[];};
+layout(push_constant) uniform Args {int op,dst,src,t,d,a,b,c,e,f,g,h,weightOffset;};
+float rightAct(float z){return log(1+exp(-abs(z-1)))+max(z-1,0)-0.08*z-0.3132617;}
+void main(){
+    int n=int(gl_GlobalInvocationID.x);
+    if(n>=((op==4 || op==9 || op==19 || op==24 || op==34)?t:t*d))return;
+    int i=n/d,j=n%d;
+    float s=0;
+    switch(op){
+    case 0: s=io[a+n]; break;
+    case 32:
+    case 1: { // channels-last front end
+        int r=i/a,q=i%a;
+        s=w[h+j];
+        for(int y=0;y<3;y++)for(int z=0;z<3;z++){
+            int u=q*f+z-g;
+            if(u<0 || u>=b)continue;
+            for(int l=0;l<c;l++)s+=x[src+((r*e+y)*b+u)*c+l]*loadWeight(weightOffset,(j*c+l)*9+y*3+z);
+        }
+        s=op==32?.25*rightAct(4*s):rightAct(s);break;
+    }
+    case 2: {
+        s=w[b+j];
+        for(int y=-3;y<=3;y++)for(int z=-3;z<=3;z++){
+            int r=i+y*19+z;
+            if(i%19+z>=0 && i%19+z<19 && r>=0 && r<t)
+                s+=x[src+r*d+j]*loadWeight(a,j*49+(y+3)*7+z+3);
+        }break;
+    }
+    case 3: s=x[src+i*d+(j%19)*128+j/19];break;
+    case 4: { // BiasNorm, optional language embedding
+        int p=src+n*d;
+        for(int l=0;l<d;l++){float v=x[p+l]-w[a+l];s+=v*v;}
+        s=exp(w[b])*inversesqrt(max(s/d,1e-20));
+        for(int l=0;l<d;l++)x[dst+n*d+l]=x[p+l]*s+(c==-1?0:loadWeight(c,e+l));
+        return;
+    }
+    case 5: s=j<a?x[src+i*a+j]:(b<0?0:x[b+n]);break;
+    case 6: {
+        float den=0;
+        for(int l=0;l<a;l++){float z=exp(w[b+l]);den+=z;s+=z*x[src+min(i*a+l,c-1)*d+j];}
+        s/=den;break;
+    }
+    case 7: s=mix(x[a+n],x[src+(i/c)*d+j],w[b+j]);break;
+    case 8: { // attention scores, t = heads * sequence length
+        int head=i/d,r=i%d,p=src+r*a*68;
+        for(int l=0;l<32;l++)s+=x[p+head*32+l]*x[src+j*a*68+(a+head)*32+l];
+        for(int l=0;l<4;l++)s+=x[p+a*64+head*4+l]*x[b+((d-1-r+j)*a+head)*4+l];
+        break;
+    }
+    case 9: {
+        int p=src+n*d;
+        float m=-3.4e38;
+        for(int l=0;l<d;l++)m=max(m,x[p+l]);
+        for(int l=0;l<d;l++)s+=exp(x[p+l]-m);
+        for(int l=0;l<d;l++)x[dst+n*d+l]=exp(x[p+l]-m)/s;
+        return;
+    }
+    case 10: {
+
+        for(int l=0;l<t;l++){
+            int p=src+l*d*b+j;
+            float v=b==1?x[p]:tanh(x[p])*x[p+d];
+            s+=v*x[a+((b==1?j/12:0)*t+i)*t+l];
+        }
+        if(b==3)s*=x[src+(i*3+2)*d+j];
+        break;
+    }
+    case 11: s=x[src+i*d*2+j]/(1+exp(-x[src+i*d*2+j+d]));break;
+    case 12: {
+        int k=a/2;
+        float ca=w[c+j],ch=w[f+j],scale=1;
+        for(int l=0;l<a;l++){
+            int r=i+l-k;
+            if(r<0 || r>=t)continue;
+            float v=x[src+r*d+j];
+            if(l<=k)ca+=v*loadWeight(b,j*64+l);
+            ch+=v*loadWeight(e,j*64+l);
+        }
+        if(i<a)scale+=loadWeight(g,j*a+i);
+        if(i>=t-a)scale+=loadWeight(g,(d+j)*a+a-t+i);
+        s=rightAct(ca+ch*scale);break;
+    }
+    case 13:
+        for(int l=0;l<8;l++)s+=loadWeight(a,n*8+l)*loadWeight(b,(l%2==0?c:e)*512+(n/4)*4+l/2);
+        s=max(0,s);break;
+    case 14: s=tanh(x[src+n]+x[a+n]);break;
+    case 15: {
+        int id=j<32?j:j+a*1024;
+        s=w[b+id];
+        for(int l=0;l<512;l++)s+=x[src+l]*loadWeight(c,id*512+l);
+        s+=io[500000+j];break;
+    }
+    case 16: s=.15*x[src+min(i,a-1)*d+j]+w[b+j];break;
+    case 17: s=x[src+n]*w[a]+(b<0?0:x[b+n]);break;
+    case 18: {
+        for(int l=0;l<a;l++)s+=x[src+i*a+l]*w[b+l*d+j];
+        s+=x[c+n];break;
+    }
+    case 19: {
+        int p=src+n*d;
+        for(int l=0;l<d;l++){float v=x[p+l];s+=v*v;}
+        s=w[a]*inversesqrt(s/d+max(w[b]*w[b],1e-12));
+        for(int l=0;l<d;l++)x[dst+n*d+l]=x[p+l]*s;
+        return;
+    }
+    case 20: {
+        int head=i/d,r=i%d,p=src+r*400;
+        for(int l=0;l<48;l++)s+=x[p+head*48+l]*x[src+j*400+192+head*48+l];
+        s*=inversesqrt(48.);
+        for(int l=0;l<4;l++)s+=x[p+384+head*4+l]*x[a+(d-1-r+j)*16+head*4+l];
+        break;
+    }
+    case 21: {
+        float total=0;
+        for(int l=0;l<t;l++){
+            int p=src+l*768+j;
+            float v=x[p]/(1+exp(-x[p+256]));
+            if(l<=i)total+=v;
+            s+=v*x[a+((j/64)*t+i)*t+l];
+        }
+        s=(s+total*w[b+j]/(i+1))/(1+exp(-x[src+i*768+512+j]));break;
+    }
+    case 22: s=3*x[src+n];break;
+    case 23: {
+        float total=0;
+        for(int l=0;l<=i;l++){
+            float v=x[src+l*2*d+j];
+            total+=v;
+            if(i-l<31)s+=v*w[a+j*31+30-i+l];
+        }
+        s=(s+total*w[b+j]/(i+1))/(1+exp(-x[src+i*2*d+d+j]));
+        s/=1+exp(-s);break;
+    }
+    case 24: {
+        float frames=100*abs(w[b]);
+        float total=frames*w[c]*w[c];
+        for(int l=0;l<=n;l++)total+=x[a+l];
+        s=w[e]*sqrt((frames+n+1)/max(total,1e-12))+w[f];
+        for(int l=0;l<d;l++)x[dst+n*d+l]=clamp(x[src+n*d+l]*s,-5,5);
+        return;
+    }
+    case 25: s=mix(x[a+n],x[src+n],.25);break;
+    case 26: {
+        int ids[6]=int[6](c,e,f,g,h,weightOffset);
+        for(int l=0;l<12;l++)s+=w[a+j*12+l]*loadWeight(b,ids[i+l%3]*512+(j/4)*4+l/3);
+        s=max(0,s);break;
+    }
+    case 27: {
+        s=w[b+j];
+        for(int l=0;l<4;l++)s+=x[src+l*d+j]*w[a+j*4+l];
+        break;
+    }
+    case 28: s=x[src+j]*x[src+j+256]/(1+exp(-x[src+j+256]));break;
+    case 29: s=x[a+1536+j]+w[b]*x[src+j]+w[c+j];break;
+    case 30: io[1+j]=x[src+j];return;
+    case 31: {
+        for(int l=0;l<a;l++){float v=x[src+i*a+l];s+=v*v;}
+        s/=a;break;
+    }
+    // TinyLID convolution columns, layer normalization and multi-head attention.
+    case 33: {
+        int row=i*a+j%3-1;
+        s=(row<0 || row>=t*a)?0:x[src+row*(d/3)+j/3];break;
+    }
+    case 34: {
+        int p=src+n*d;
+        for(int l=0;l<d;l++)s+=x[p+l];
+        float mean=s/d;
+        s=0;
+        for(int l=0;l<d;l++){float v=x[p+l]-mean;s+=v*v;}
+        float inv=inversesqrt(s/d+1e-5);
+        for(int l=0;l<d;l++)x[dst+n*d+l]=(x[p+l]-mean)*inv*w[a+l]+w[b+l];
+        return;
+    }
+    case 35: {
+        int head=i/d,r=i%d;
+        for(int l=0;l<64;l++)s+=x[src+r*384+head*64+l]*x[a+j*384+head*64+l];
+        s*=.125;break;
+    }
+    case 36:
+        for(int l=0;l<t;l++)s+=x[src+l*d+j]*x[a+(j/64*t+i)*t+l];
+        break;
+    case 37:
+        for(int l=0;l<b;l++)s+=x[src+l*d+j]*x[a+l];
+        break;
+    case 38: s=log(max(1e-10,x[src+n]))*.43429448;break;
+    case 39: {
+        float peak=-10;
+        for(int l=0;l<a;l++)peak=max(peak,x[src+l]);
+        s=peak;break;
+    }
+    case 40: s=(max(x[src+n],x[a]-8)+4)*.25;break;
+    }
+    x[dst+n]=s;
+}

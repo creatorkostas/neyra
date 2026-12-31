@@ -33,7 +33,8 @@ excludes raw note bodies, selected text, screenshots, and executable paths. Inte
 | --- | --- | --- |
 | LAN companion | `companion.py`, `companion_ui.py`, `companion_jobs.py` | Opt-in pinned TLS/DNS-SD transport, per-phone credentials, and Qt-thread request dispatch |
 | App lifecycle | `main.py`, `ui.py`, `setup_ui.py` | Recording modes, dashboard, overlay, tray, and shutdown |
-| Speech | `speech.py`, `reply_stream.py`, `audio.py`, `stt.py`, `bundled.py`, `voz.py`, `cohere.py`, `cohere_gpu.py`, `cohere_shaders/`, `voz_gpu.py`, `vulkan_compute.py`, `voz_shaders/` | Microphone capture, speech workers, bundled models, the Python/ONNX Voz engine and its Vulkan encoder, and the Vulkan-only Cohere engine |
+| Downloads | `downloads_ui.py`, `model_downloads.py` | Voice settings download manager and inventory. Deletion checks the confirmed file list under the speech loader locks and only targets known files in Neyra’s Qt cache. |
+| Speech | `speech.py`, `reply_stream.py`, `audio.py`, `stt.py`, `bundled.py`, `voz.py`, `cohere.py`, `cohere_gpu.py`, `cohere_shaders/`, `tinyasr.py`, `tiny_gpu.py`, `tiny_shaders/`, `voz_gpu.py`, `vulkan_compute.py`, `voz_shaders/` | Microphone capture, speech workers, bundled models, the Python/ONNX Voz engine and its Vulkan encoder, and the Vulkan-only Cohere and TinyASR engines |
 | Desktop integration | `hotkeys.py`, `shortcuts.py`, `desktop.py`, `speaker_mute.py`, `startup.py` | Validated shortcut preferences and global key events, clipboard/paste, and supported login startup entries |
 | Reminders | `reminders.py`, `reminders_ui.py` | Time parsing, persistence, scheduling, and notifications |
 | Assistant | `assistant_tools.py`, `assistant_features.py`, `assistant_ui.py`, `conversation.py` | Bounded local commands, reviewed context, background jobs, and assistant panels |
@@ -117,3 +118,45 @@ Shared STT results route explicitly to the phone job until the worker finishes,
 including after cancellation/revocation. They never enter desktop paste/history
 completion handlers. The desktop alone closes the engine, avoiding duplicate
 loaded models and preserving native runtime ownership.
+
+
+### TinyASR dictation
+
+The STT worker shares the existing downloadable engine lifecycle. TinyASR uses
+pinned Telegram TZF3 (Zipformer for en/es/it/pt) and TZF7 (Zapformer for el).
+`tiny_tzf.py` reads the embedded vocabulary and streams the gzip contents.
+The integer codes, padded rows and group scales stay packed in device memory.
+`packed.glsl` reads INT4 and INT8 values into registers or a workgroup tile.
+Recompile both linear and ops shaders after changing this include.
+The loader checks each file digest and uploads the weights in 4 MiB blocks,
+releasing the staging buffers before recognition. Model weights and the 52 MiB
+workspace use device-local Vulkan memory. Driver paging remains OS-controlled.
+The host handles audio features, position bases, token history, dictionary
+prefix matching and text cleanup. Native compute shaders run both encoders,
+prediction networks, joiners and token selection. No ONNX session is involved.
+The live preview re-decodes an open window. Pairs of windows are decoded
+together for the final transcript, bounded to 10.24 seconds per pass.
+
+The optional `tiny_ui.py` window uses the controller's dedicated `tiny` mode.
+It shares the STT worker and microphone guard with dictation. Qt Multimedia
+decodes local media into the same queue. Only the window uses `TranscriptQueue`
+to retain 16 kHz audio and token frame offsets for word playback and WAV export.
+Stopping finalizes a paragraph in the window. Clear and close release session audio.
+No window transcript is routed through clipboard, history or spoken commands.
+
+Auto mode adds `tiny_lid.py` for TinyLID v1 inference. The loader verifies
+the compressed checkpoint and uploads its INT4 tensors in the same packed layout.
+Both speech packs stay resident for the session. The STT worker checks language
+scores on a rolling window and scores both sides of a candidate switch before
+committing the old phrase. Five-language mode revises initial guesses for 2.4 s.
+Greek / English mode checks a rolling 720 ms window every 240 ms and searches
+both sides of a candidate switch at 80 ms intervals, even during voiced speech.
+It refreshes the preview every 480 ms and immediately on a confirmed switch.
+For the mixed-language device test also put `tinylid.bin.gz` in the fixture root.
+
+Rebuild each shader with `glslc -O name.comp -o name.spv` in
+`neyra/tiny_shaders/`. For the optional Vulkan regression test, point
+`NEYRA_TINY_TEST_DIR` at a directory containing
+`el.tzf.gz` and `en-es-it-pt.tzf.gz`, plus 16 kHz mono
+float32 little-endian recordings tiny_en.f32 and tiny_el.f32 containing
+“review the release” and “ουράνιο τόξο” respectively.

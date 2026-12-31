@@ -17,6 +17,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .audio_runtime import stream_scope, resample_audio, inventory_lock
 
 
+VOICE_FILES_LOCK = threading.Lock()
 VOICE = "en_US-lessac-medium"
 MAX_STREAM_CHARS = 24000
 MAX_STREAM_PENDING = 128
@@ -341,7 +342,18 @@ class PiperSpeech:
             self._closed = True
             self._condition.notify()
 
+    def release_download(self, voice_id):
+        with self._condition:
+            if self._busy:
+                raise RuntimeError("Wait for speech playback to finish.")
+            if self._loaded_voice_id == voice_id:
+                self._voice = self._loaded_voice_id = None
+
     def _load_voice(self, cancel, voice_id=VOICE):
+        with VOICE_FILES_LOCK:
+            return self._prepare_voice(cancel, voice_id)
+
+    def _prepare_voice(self, cancel, voice_id):
         if self._voice is None or self._loaded_voice_id != voice_id:
             import onnxruntime
             from piper import PiperConfig, PiperVoice

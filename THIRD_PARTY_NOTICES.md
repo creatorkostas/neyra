@@ -47,3 +47,8 @@ same library's Cohere processor.
 Hugging Face on first use and remain under the Desert Ant Labs Source-Available
 License. The full license pointer is in `packaging/licenses/DesertAnt-LICENSE.md`.
 Clear also retains the DeepFilterNet 3 MIT notice in its Python module.
+
+- **Telegram TinyASR** — [checkpoints and vocabulary](https://huggingface.co/TelegramMessenger/TinyASR)
+  downloaded separately under Apache-2.0. Neyra's Vulkan implementation uses
+  the [TinyASR Rust implementation](https://github.com/dkaraush/tinyasr) and
+  Telegram's training and export code as architecture references.

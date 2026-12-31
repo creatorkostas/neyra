@@ -75,6 +75,7 @@ def main():
         f"--jobs={args.jobs}",
         "--lto=no",
         "--enable-plugin=pyside6",
+        "--include-qt-plugins=multimedia",
         "--include-package=piper",
         "--include-package-data=piper",
         # Nuitka's ONNX plugin includes native libraries; package data duplicates versioned .so files.
@@ -99,6 +100,7 @@ def main():
         # A top-level "neyra" data directory collides with the Neyra executable
         # on case-insensitive macOS volumes.
         "--include-data-dir=neyra/voz_shaders=assets/voz_shaders",
+        "--include-data-dir=neyra/tiny_shaders=assets/tiny_shaders",
         "--include-data-dir=neyra/cohere_shaders=assets/cohere_shaders",
         "--include-package-data=soundcard",
         "--output-dir=dist",

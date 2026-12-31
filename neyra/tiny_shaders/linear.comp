@@ -1,0 +1,28 @@
+#version 450
+layout(local_size_x=16,local_size_y=16) in;
+layout(binding=0) readonly buffer Weights {float w[];};
+#include "packed.glsl"
+layout(binding=1) buffer Arena {float x[];};
+layout(push_constant) uniform Args {int dst,src,rows,cols,k,weight,bias,residual,act,stride;};
+shared float a[16][16], b[16][17];
+void main(){
+    int u=int(gl_LocalInvocationID.x),v=int(gl_LocalInvocationID.y);
+    int i=int(gl_GlobalInvocationID.y),j=int(gl_GlobalInvocationID.x);
+    float s=0;
+    for(int p=0;p<k;p+=16){
+        a[v][u]=(i<rows && p+u<k)?x[src+i*k+p+u]:0;
+        int c=j-u+v;
+        b[v][u]=(c<cols && p+u<k)?loadWeight(weight,c*stride+p+u):0;
+        barrier();
+        for(int l=0;l<16;l++) s=fma(a[v][l],b[u][l],s);
+        barrier();
+    }
+    if(i>=rows || j>=cols)return;
+    if(bias>=0)s+=w[bias+j];
+    if(act==5)s=abs(s)>6?max(0,s):.5*s*(1+tanh(.79788456*s*(1+.044715*s*s)));
+    if(act==1)s=log(1+exp(-abs(s-4)))+max(s-4,0)-0.08*s-0.035;
+    if(act==2)s=.25*(log(1+exp(-abs(4*s-1)))+max(4*s-1,0))-.08*s-.07831542;
+    if(act==3)s/=1+exp(-s);
+    if(residual>=0)s+=x[residual+i*cols+j];
+    x[dst+i*cols+j]=s;
+}

@@ -268,6 +268,9 @@ class DictationPanel(QFrame):
         self.microphone_button = QPushButton("Microphone settings")
         self.microphone_button.setObjectName("textButton")
         self.microphone_button.clicked.connect(self.settings_requested.emit)
+        self.tiny_open = QPushButton("Open transcript")
+        self.tiny_open.hide()
+        info.addWidget(self.tiny_open)
         info.addWidget(self.microphone_button)
         box.addLayout(info)
         self.progress = QProgressBar()
@@ -301,7 +304,9 @@ class DictationPanel(QFrame):
     def set_model_status(self, model, state, detail, percent=-1):
         names = {"idle": "Not loaded", "loading": "Loading", "downloading": "Downloading",
                  "ready": "Ready", "transcribing": "Transcribing", "error": "Needs attention"}
-        self.model_badge.setText(f"{model.title()} · {names.get(state, state.title())}")
+        self.tiny_open.setVisible(model.startswith("tiny_"))
+        label = "TinyASR" if model.startswith("tiny_") else model.title()
+        self.model_badge.setText(f"{label} · {names.get(state, state.title())}")
         self.model_detail.setVisible(state != "ready")
         self.model_badge.setToolTip(detail)
         self.model_badge.setProperty("state", state)

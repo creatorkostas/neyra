@@ -67,6 +67,81 @@ class AudioRecoveryTests(unittest.TestCase):
         self.create = mic.start()
         self.addCleanup(mic.stop)
 
+    def test_manage_downloads_cancel_and_delete_selected_model(self):
+        from pathlib import Path
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QMessageBox, QPushButton
+        from neyra.downloads_ui import DownloadsDialog
+        from neyra.model_downloads import catalog
+
+        history = self.owner.history
+        choice = history.engine_choice
+        choice.setCurrentIndex(choice.findData("voz"))
+        dialog = self.owner.downloads_dialog = DownloadsDialog(self.owner)
+
+        def wait_for_scan():
+            for _ in range(200):
+                QTest.qWait(10)
+                if not dialog.busy:
+                    return
+            self.fail("Download manager did not refresh")
+
+        with tempfile.TemporaryDirectory() as folder:
+            dialog.root = Path(folder)
+            pack = next(item for item in catalog() if "voz" in item.modes)
+            file = dialog.root / pack.files[0]
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b"fixture")
+            history.manage_downloads_button.click()
+            wait_for_scan()
+            self.assertEqual(dialog.rows.count(), 1)
+            button = dialog.rows.itemAt(0).widget().findChild(QPushButton)
+            with patch("neyra.downloads_ui.QMessageBox.question",
+                       side_effect=[QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes]):
+                button.click()
+                self.assertTrue(file.exists())
+                self.assertEqual(choice.currentData(), "voz")
+                button.click()
+            wait_for_scan()
+            self.assertEqual(choice.currentData(), "whistle")
+            self.assertFalse(file.exists(), dialog.status.text())
+            self.assertEqual(dialog.rows.count(), 0)
+            dialog.reject()
+
+    def test_tiny_transcript_stays_in_window_and_can_replay_words(self):
+        from PySide6.QtCore import QUrl
+        from neyra.tinyasr import TranscriptQueue
+        choice = self.owner.history.engine_choice
+        index = choice.findData("tiny_auto_el_en")
+        if index < 0:
+            self.skipTest("TinyASR unavailable on this platform")
+        choice.setCurrentIndex(index)
+        self.owner.open_tiny()
+        panel = self.owner.tiny_window
+        self.addCleanup(panel.reject)
+        panel.record.click()
+        self.assertTrue(self.owner.recording)
+        self.assertFalse(self.owner._paste_on_complete)
+        chunks = self.owner.engine.run.call_args.args[0]
+        self.assertIsInstance(chunks, TranscriptQueue)
+        chunks.put(np.ones(16000, np.float32))
+        chunks.get()
+        chunks.starts.extend([0, 8000])
+        self.owner.preview("hello <draft>")
+        self.assertEqual(panel.out.toPlainText(), "hello <draft>")
+        panel.record.click()
+        with patch.object(self.owner.history, "add_transcript") as add:
+            self.owner.complete("Hello κόσμε.")
+            add.assert_not_called()
+        self.assertEqual(panel.out.toPlainText(), "Hello κόσμε.")
+        self.assertFalse(self.owner.processing)
+        with patch.object(panel, "play_at") as seek:
+            panel.seek_word(QUrl("word:0/1"))
+            seek.assert_called_once_with(0, 8000)
+        panel.clear.click()
+        self.assertFalse(panel.sessions)
+        self.assertFalse(panel.out.toPlainText())
+
     def test_new_recording_resolves_saved_device_name_again(self):
         self.owner.history.mic_choice.setCurrentIndex(1)
         with patch("neyra.main.input_devices", return_value=[(12, "USB mic (WASAPI)")]):
